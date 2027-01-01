@@ -258,8 +258,21 @@ class FirestoreService {
         .toList();
   }
 
-  /// Add a new class schedule
-  Future<void> addClassSchedule({
+  /// Add a new class schedule and return the created document ID.
+  Future<String> addClassSchedule({
+    required String facultyId,
+    required ClassSchedule schedule,
+  }) async {
+    final doc = await _db
+        .collection(AppConstants.usersCollection)
+        .doc(facultyId)
+        .collection('class_schedule')
+        .add(schedule.toFirestore());
+    return doc.id;
+  }
+
+  /// Update an existing class schedule without touching enrollment.
+  Future<void> updateClassSchedule({
     required String facultyId,
     required ClassSchedule schedule,
   }) async {
@@ -267,13 +280,22 @@ class FirestoreService {
         .collection(AppConstants.usersCollection)
         .doc(facultyId)
         .collection('class_schedule')
-        .add(schedule.toFirestore());
+        .doc(schedule.id)
+        .update({
+          'dayOfWeek': schedule.dayOfWeek,
+          'startTime': schedule.startTime,
+          'endTime': schedule.endTime,
+          'roomName': schedule.roomName,
+          'subject': schedule.subject,
+          if (schedule.joinCode.isNotEmpty) 'joinCode': schedule.joinCode,
+        });
   }
 
-  /// Delete a class schedule
+  /// Delete a class schedule and best-effort remove its public join code.
   Future<void> deleteClassSchedule({
     required String facultyId,
     required String scheduleId,
+    String? joinCode,
   }) async {
     await _db
         .collection(AppConstants.usersCollection)
@@ -281,5 +303,12 @@ class FirestoreService {
         .collection('class_schedule')
         .doc(scheduleId)
         .delete();
+    if (joinCode != null && joinCode.isNotEmpty) {
+      try {
+        await _db.collection('class_codes').doc(joinCode).delete();
+      } catch (_) {
+        // Best-effort cleanup; schedule deletion already succeeded.
+      }
+    }
   }
 }

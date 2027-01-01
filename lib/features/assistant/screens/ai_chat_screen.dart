@@ -187,7 +187,7 @@ class _AiChatScreenState extends ConsumerState<AiChatScreen> {
                       const Padding(
                         padding: EdgeInsets.only(top: 24),
                         child: Text(
-                          'Try “Where is [full name]?” Then ask “What about their schedule tomorrow?”',
+                          'Try “Where is [full name]?” or “Who is available for consultation?”',
                           style: TextStyle(color: AppTheme.textSecondary),
                         ),
                       ),
@@ -219,17 +219,11 @@ class _AiChatScreenState extends ConsumerState<AiChatScreen> {
               child: Row(
                 children: [
                   _buildSuggestionChip('Who is available for consultation?'),
-                  if (_dynamicTeacherNames.isEmpty) ...[
-                    _buildSuggestionChip('Where is Mr. Mike?'),
-                    _buildSuggestionChip('Who is in the Library?'),
-                    _buildSuggestionChip('Is Mr. Mike busy?'),
-                  ] else ...[
-                    for (final name in _dynamicTeacherNames)
-                      _buildSuggestionChip('Where is $name?'),
-                    _buildSuggestionChip('Who is in the Library?'),
-                  ],
+                  for (final name in _dynamicTeacherNames)
+                    _buildSuggestionChip('Where is $name?'),
+                  _buildSuggestionChip('Who is in the Library?'),
                   _buildSuggestionChip('Who has a recent location?'),
-                  _buildSuggestionChip('Computer Lab schedule'),
+                  _buildSuggestionChip('Who are the faculty members?'),
                 ],
               ),
             ),

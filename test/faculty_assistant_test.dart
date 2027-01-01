@@ -230,4 +230,22 @@ void main() {
     stability.observe(null);
     expect(stability.observe('A'), null);
   });
+  test('room lookup returns fresh shared faculty in that room or zone', () async {
+    repo.record = FacultyLocation(
+      facultyId: 'ana',
+      currentRoom: 'Library',
+      zoneName: 'Library',
+      beaconId: 'FindMoSer_Library',
+      timestamp: now.subtract(const Duration(minutes: 1)),
+      isVisible: true,
+    );
+    final found = await assistant.answer('Who is in the Library?');
+    expect(found.verified, true);
+    expect(found.text, contains('Ana Cruz'));
+    expect(found.text, contains('Library'));
+
+    final empty = await assistant.answer('Who is in Room 999?');
+    expect(empty.verified, true);
+    expect(empty.text, contains('No shared faculty detections'));
+  });
 }

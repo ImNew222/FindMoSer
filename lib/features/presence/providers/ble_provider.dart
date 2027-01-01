@@ -21,8 +21,8 @@ final bleScannerProvider = Provider<BleScannerService>((ref) {
 class FacultyLocationUpdater {
   Timer? _timer;
   bool _running = false;
+  bool _paused = false;
   bool _busy = false;
-  DateTime? _lastForecast;
   DateTime? _lastPresenceSync;
   final BleScannerService scanner;
   final FirestoreService firestoreService;
@@ -51,12 +51,12 @@ class FacultyLocationUpdater {
   }
 
   Future<void> _scanAndUpdate() async {
-    if (kIsWeb || !_running || _busy) return;
+    if (kIsWeb || !_running || _paused || _busy) return;
     _busy = true;
     try {
       final profile = await firestoreService.getUserProfile(facultyId);
       final location = await firestoreService.getFacultyLocation(facultyId);
-      if (!_running || profile == null || location?.isVisible != true) return;
+      if (!_running || _paused || profile == null || location?.isVisible != true) return;
       if (!LocationPolicy.withinHours(profile, DateTime.now())) {
         // Sharing hours just ended. Refresh the projection so students do not
         // keep seeing the last detected room.
@@ -64,10 +64,10 @@ class FacultyLocationUpdater {
         return;
       }
       final closest = await scanner.scanOnce();
-      if (!_running || closest == null) return;
+      if (!_running || _paused || closest == null) return;
       // Recheck after the asynchronous scan: sharing may have been paused.
       final latest = await firestoreService.getFacultyLocation(facultyId);
-      if (!_running || latest?.isVisible != true) return;
+      if (!_running || _paused || latest?.isVisible != true) return;
       final updated = await firestoreService.updateFacultyLocation(
         facultyId: facultyId,
         roomId: closest.roomId,
@@ -76,12 +76,6 @@ class FacultyLocationUpdater {
       if (updated) {
         // Keep the student-readable projection in sync with the shared room.
         await _syncPresence(force: true);
-      }
-      if (updated &&
-          (_lastForecast == null ||
-              DateTime.now().difference(_lastForecast!).inMinutes >= 2)) {
-        await firestoreService.refreshForecast(facultyId);
-        _lastForecast = DateTime.now();
       }
     } catch (error) {
       debugPrint('Location update failed: $error');
@@ -106,8 +100,25 @@ class FacultyLocationUpdater {
     }
   }
 
+  void pause() {
+    _paused = true;
+    _timer?.cancel();
+    _timer = null;
+  }
+
+  void resume() {
+    if (!_running || !_paused) return;
+    _paused = false;
+    unawaited(_scanAndUpdate());
+    _timer = Timer.periodic(
+      const Duration(seconds: AppConstants.locationUpdateIntervalSec),
+      (_) => _scanAndUpdate(),
+    );
+  }
+
   void stop() {
     _running = false;
+    _paused = false;
     _timer?.cancel();
     _timer = null;
   }

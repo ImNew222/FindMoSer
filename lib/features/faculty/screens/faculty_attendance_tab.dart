@@ -4,6 +4,8 @@ import '../../attendance/models/attendance_session_model.dart';
 import '../../attendance/models/schedule_model.dart';
 import '../../attendance/providers/attendance_sessions_provider.dart';
 import '../../attendance/providers/campus_clock_provider.dart';
+import '../../attendance/services/attendance_analytics.dart';
+import '../../attendance/services/attendance_service.dart';
 import '../../attendance/widgets/attendance_export_button.dart';
 import '../../attendance/widgets/attendance_session_card.dart';
 import '../../../shared/providers/auth_provider.dart';
@@ -73,9 +75,7 @@ class _FacultyAttendanceTabState extends ConsumerState<FacultyAttendanceTab> {
         _exportFrom = picked;
         if (_exportFrom.isAfter(_exportTo)) _exportTo = _exportFrom;
       } else {
-        _exportTo = picked.isAfter(_exportTo) || picked.isAtSameMomentAs(_exportTo)
-            ? picked
-            : _exportTo;
+        _exportTo = picked;
         if (_exportTo.isBefore(_exportFrom)) _exportFrom = _exportTo;
       }
     });
@@ -204,7 +204,7 @@ class _FacultyAttendanceTabState extends ConsumerState<FacultyAttendanceTab> {
   }
 }
 
-class _ExportRangeCard extends ConsumerWidget {
+class _ExportRangeCard extends ConsumerStatefulWidget {
   final String? uid;
   final String? exportClassId;
   final String fromKey;
@@ -224,8 +224,56 @@ class _ExportRangeCard extends ConsumerWidget {
   });
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final uidValue = uid;
+  ConsumerState<_ExportRangeCard> createState() => _ExportRangeCardState();
+}
+
+class _ExportRangeCardState extends ConsumerState<_ExportRangeCard> {
+  bool _loadingSummary = false;
+  ClassAttendanceSummary? _summary;
+  String? _summaryError;
+
+  Future<void> _loadSummary(String facultyId, String classId) async {
+    if (_loadingSummary) return;
+    setState(() {
+      _loadingSummary = true;
+      _summaryError = null;
+    });
+    try {
+      final service = AttendanceService();
+      final records = await service.getAttendanceForExport(
+        facultyId: facultyId,
+        classId: classId,
+        fromDate: widget.fromKey,
+        toDate: widget.toKey,
+      );
+      final ctx = await service.getAttendanceContextForExport(
+        facultyId: facultyId,
+        classId: classId,
+        fromDate: widget.fromKey,
+        toDate: widget.toKey,
+      );
+      final directory = await service.getStudentDirectoryForExport();
+      final summary = AttendanceAnalytics.summarizeClass(
+        sessions: ctx.sessions,
+        records: records,
+        marks: ctx.marks,
+        studentNames: directory.names,
+      );
+      if (mounted) {
+        setState(() => _summary = summary);
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() => _summaryError = 'Could not load class summary. Retry.');
+      }
+    } finally {
+      if (mounted) setState(() => _loadingSummary = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final uidValue = widget.uid;
     if (uidValue == null) return const SizedBox.shrink();
     final schedules = ref
         .watch(firestoreServiceProvider)
@@ -245,7 +293,7 @@ class _ExportRangeCard extends ConsumerWidget {
         if (schedules.isEmpty) {
           return const Text('Add classes first to export their history.');
         }
-        final requestedId = exportClassId;
+        final requestedId = widget.exportClassId;
         final classId = requestedId != null &&
                 schedules.any((s) => s.id == requestedId)
             ? requestedId
@@ -266,35 +314,124 @@ class _ExportRangeCard extends ConsumerWidget {
                           child: Text('${s.subject} • ${s.roomName}'),
                         ))
                     .toList(),
-                onChanged: onClassChanged,
+                onChanged: (id) {
+                  setState(() {
+                    _summary = null;
+                    _summaryError = null;
+                  });
+                  widget.onClassChanged(id);
+                },
               ),
               const SizedBox(height: 14),
               Row(
                 children: [
                   Expanded(
                     child: OutlinedButton(
-                      onPressed: onPickFrom,
-                      child: Text('From $fromKey'),
+                      onPressed: widget.onPickFrom,
+                      child: Text('From ${widget.fromKey}'),
                     ),
                   ),
                   const SizedBox(width: 8),
                   Expanded(
                     child: OutlinedButton(
-                      onPressed: onPickTo,
-                      child: Text('To $toKey'),
+                      onPressed: widget.onPickTo,
+                      child: Text('To ${widget.toKey}'),
                     ),
                   ),
                 ],
               ),
               const SizedBox(height: 14),
-              AttendanceExportButton(
-                facultyId: uidValue,
-                classId: classId,
-                subject: schedule.subject,
-                fromDate: fromKey,
-                toDate: toKey,
-                label: 'Export $fromKey → $toKey',
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  AttendanceExportButton(
+                    facultyId: uidValue,
+                    classId: classId,
+                    subject: schedule.subject,
+                    fromDate: widget.fromKey,
+                    toDate: widget.toKey,
+                    label: 'Export ${widget.fromKey} → ${widget.toKey}',
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: _loadingSummary
+                        ? null
+                        : () => _loadSummary(uidValue, classId),
+                    icon: _loadingSummary
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.analytics_outlined),
+                    label: Text(
+                      _loadingSummary ? 'Loading…' : 'View class summary',
+                    ),
+                  ),
+                ],
               ),
+              if (_summaryError != null) ...[
+                const SizedBox(height: 10),
+                Text(
+                  _summaryError!,
+                  style: const TextStyle(color: AppTheme.error),
+                ),
+              ],
+              if (_summary case final summary?) ...[
+                const Divider(height: 28),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        'Class attendance summary (${summary.sessionCount} closed session${summary.sessionCount == 1 ? '' : 's'})',
+                        style: Theme.of(context).textTheme.titleSmall,
+                      ),
+                    ),
+                    Text(
+                      '${(summary.averageAttendanceRate * 100).round()}%',
+                      style: const TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.w800,
+                        color: AppTheme.primary,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [
+                    Chip(label: Text('${summary.present} present')),
+                    Chip(label: Text('${summary.late} late')),
+                    Chip(label: Text('${summary.excused} excused')),
+                    Chip(label: Text('${summary.absent} absent')),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                const Text(
+                  'Students with 2+ absences',
+                  style: TextStyle(fontWeight: FontWeight.w600),
+                ),
+                const SizedBox(height: 4),
+                if (summary.flaggedStudents.isEmpty)
+                  const Text(
+                    'No students have 2 or more absences in this range.',
+                    style: TextStyle(color: AppTheme.textSecondary),
+                  )
+                else
+                  ...summary.flaggedStudents.map(
+                    (student) => Padding(
+                      padding: const EdgeInsets.only(bottom: 4),
+                      child: Text(
+                        '• ${student.studentName}: ${student.absentCount} absent, '
+                        '${student.lateCount} late (${student.totalSessions} sessions)',
+                        style: const TextStyle(color: AppTheme.error),
+                      ),
+                    ),
+                  ),
+              ],
             ],
           ),
         );

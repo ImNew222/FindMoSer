@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -11,6 +12,7 @@ enum BleReadiness {
   bluetoothDenied,
   locationDenied,
   locationServicesOff,
+  bluetoothOff,
 }
 
 /// Android needs Nearby devices plus Precise location (and Location services
@@ -42,6 +44,17 @@ Future<BleReadiness> checkBleReadiness({bool request = false}) async {
     if (!await Permission.location.serviceStatus.isEnabled) {
       return BleReadiness.locationServicesOff;
     }
+    try {
+      final adapter = await FlutterBluePlus.adapterState
+          .where((s) => s != BluetoothAdapterState.unknown)
+          .first
+          .timeout(const Duration(seconds: 2));
+      if (adapter != BluetoothAdapterState.on) {
+        return BleReadiness.bluetoothOff;
+      }
+    } catch (_) {
+      // Ignore adapter-state timeout so the banner does not falsely block.
+    }
     return BleReadiness.ready;
   } catch (_) {
     return BleReadiness.unsupported;
@@ -60,16 +73,36 @@ class _BleReadinessBannerState extends State<BleReadinessBanner>
     with WidgetsBindingObserver {
   BleReadiness? _status;
   bool _asking = false;
+  StreamSubscription<BluetoothAdapterState>? _adapterSub;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    WidgetsBinding.instance.addPostFrameCallback((_) => _ask());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      unawaited(_subscribeAdapter());
+      unawaited(_ask());
+    });
+  }
+
+  Future<void> _subscribeAdapter() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
+    try {
+      if (!await FlutterBluePlus.isSupported || !mounted) return;
+      _adapterSub = FlutterBluePlus.adapterState.listen(
+        (_) {
+          if (mounted) unawaited(_refresh());
+        },
+        onError: (_) {},
+      );
+    } catch (_) {
+      // Unsupported platform or test environment.
+    }
   }
 
   @override
   void dispose() {
+    _adapterSub?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -98,6 +131,16 @@ class _BleReadinessBannerState extends State<BleReadinessBanner>
         await const MethodChannel(
           'findmoser/system_settings',
         ).invokeMethod('openLocationSettings');
+      } catch (_) {
+        await openAppSettings();
+      }
+      return;
+    }
+    if (_status == BleReadiness.bluetoothOff) {
+      try {
+        await const MethodChannel(
+          'findmoser/system_settings',
+        ).invokeMethod('openBluetoothSettings');
       } catch (_) {
         await openAppSettings();
       }
@@ -135,6 +178,10 @@ class _BleReadinessBannerState extends State<BleReadinessBanner>
       ),
       BleReadiness.locationServicesOff => (
         'Location (GPS) is off. Phones like POCO/Xiaomi find no beacons until it is on.',
+        'Settings',
+      ),
+      BleReadiness.bluetoothOff => (
+        'Bluetooth is off. Turn on Bluetooth so classroom beacons can be detected.',
         'Settings',
       ),
       BleReadiness.ready => ('', null),

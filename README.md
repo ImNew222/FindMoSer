@@ -35,12 +35,12 @@ Proximity-based student attendance pilot for Cebu Eastern College, built with Fl
 ## Current workflow
 
 - Faculty accounts require trusted operator approval (web console → Faculty Approvals). Faculty create schedules, enroll students (paste-in or 6-character class code, max 200) and open/close attendance windows; the default window follows the class period length.
-- Students register one Android phone and tap a session card (button or the whole card) to start attendance. The scanner checks the exact room, a pilot -70 dBm threshold and 15 seconds of continuous fresh readings. Minimizing the app resets unfinished dwell and the screen warns on return.
+- Students register one Android phone and tap a session card (button or the whole card) to start attendance. The scanner checks the exact room and 15 seconds of continuous fresh readings (default RSSI floor is unrestricted `-127 dBm` so brief dips don't reset attempts during testing; optional per-room calibrated thresholds and automatic Present/Late cutoffs are supported). Minimizing the app resets unfinished dwell and the screen warns on return.
 - Test beacon is diagnostic only. It never creates an official record.
 - Deterministic session/student IDs prevent duplicate student records. The `submitAttendance` Cloud Function (`asia-southeast1`) verifies rotating 30-second HMAC beacon codes, enrollment, session deadline, owner fields, and registered device consistency while Firestore rules deny direct client creates on `attendance` and block all client access to `beacon_keys`.
 - Receipts show pending, confirmed or rejected. A server timestamp is required for confirmation; a local outbox preserves pending/rejected state after restart. Cached copies are labeled.
 - Faculty see live session rosters plus previous sessions, search enrollment, correct existing statuses with an immutable reason audit, record audited faculty marks (absent/late/excused) for enrolled students without receipts after closing, and export CSVs per session (absent rows included, with a Source column) or per class over a date range.
-- Lost or replaced student phones go through Profile → Account Access; admins adjudicate on the web console (Device Requests) with one atomic, audited rebind. See [device registration and replacement](docs/device-binding.md).
+- Lost or replaced student phones go through signing in on the replacement phone (Device approval required screen); admins adjudicate on the web console (Device Requests) with one atomic, audited rebind. See [device registration and replacement](docs/device-binding.md).
 - Display times use 12-hour AM/PM Cebu formatting; storage and CSV stay 24-hour. The student Assistant tab is a deterministic lookup of faculty presence — no AI service call.
 - The active app uses soft neumorphic surfaces with labeled actions, readable text and reduced-motion support.
 

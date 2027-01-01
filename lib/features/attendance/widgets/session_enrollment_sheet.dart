@@ -5,6 +5,7 @@ import '../../../core/app_theme.dart';
 import '../models/schedule_model.dart';
 import '../../../core/user_model.dart';
 import '../providers/attendance_sessions_provider.dart';
+import '../../schedule/services/roster_service.dart';
 
 Future<void> showSessionEnrollmentSheet(
   BuildContext context, {
@@ -49,6 +50,7 @@ class _SessionEnrollmentSheetState
   String? _bulkMessage;
   String? _joinCode;
   int _minutes = 30;
+  int? _lateAfterMinutes;
   bool _busy = false;
   bool _loaded = false;
   bool _codeFailed = false;
@@ -108,7 +110,8 @@ class _SessionEnrollmentSheetState
 
   Future<List<AppUser>> _loadData() async {
     final service = ref.read(sessionServiceProvider);
-    final code = await _code;    final enrolled = await service
+    final code = await _code;
+    final enrolled = await service
         .streamEnrollment(widget.facultyId, widget.schedule.id)
         .first
         .timeout(const Duration(seconds: 15));
@@ -118,11 +121,27 @@ class _SessionEnrollmentSheetState
     final students = await service.streamStudents().first.timeout(
       const Duration(seconds: 15),
     );
+    var linkedRoster = <String>[];
+    try {
+      final rosterService = RosterService();
+      await rosterService
+          .syncLinks(
+            facultyId: widget.facultyId,
+            classId: widget.schedule.id,
+            students: students,
+          )
+          .timeout(const Duration(seconds: 10));
+      linkedRoster = await rosterService
+          .getLinkedStudentIds(widget.facultyId, widget.schedule.id)
+          .timeout(const Duration(seconds: 10));
+    } catch (_) {
+      // Roster linking is best-effort; enrollment still works from schedule/code.
+    }
     if (mounted) {
       setState(() {
         _selected
           ..clear()
-          ..addAll({...enrolled, ...members});
+          ..addAll({...enrolled, ...members, ...linkedRoster}.take(200));
         _loaded = true;
       });
     }
@@ -132,47 +151,60 @@ class _SessionEnrollmentSheetState
   List<AppUser> _visibleStudents(List<AppUser> all) =>
       all
           .where(
-            (s) => '${s.displayName} ${s.email} ${s.uid}'
+            (s) => '${s.displayName} ${s.email} ${s.uid} ${s.schoolId ?? ''}'
                 .toLowerCase()
                 .contains(_search),
           )
           .toList()
         ..sort((a, b) => a.displayName.compareTo(b.displayName));
 
+  bool _studentMatchesToken(AppUser s, String token) {
+    final email = s.email.toLowerCase();
+    final uid = s.uid.toLowerCase();
+    final schoolId = (s.schoolId ?? '').trim().toLowerCase();
+    final name = s.displayName.trim().toLowerCase();
+    return email == token ||
+        uid == token ||
+        (schoolId.isNotEmpty && schoolId == token) ||
+        name == token;
+  }
+
   void _applyBulk(List<AppUser> students) {
-    final tokens = _bulk.text
-        .split(RegExp(r'[\s,;]+'))
+    final chunks = _bulk.text
+        .split(RegExp(r'[\r\n,;]+'))
         .map((t) => t.trim().toLowerCase())
         .where((t) => t.isNotEmpty)
-        .toSet();
-    if (tokens.isEmpty) {
-      setState(() => _bulkMessage = 'Paste student emails or IDs first.');
+        .toList();
+    if (chunks.isEmpty) {
+      setState(() => _bulkMessage = 'Paste student emails, names, or IDs first.');
       return;
     }
-    final matched = students.where((s) {
-      final email = s.email.toLowerCase();
-      final uid = s.uid.toLowerCase();
-      return tokens.contains(email) ||
-          tokens.contains(uid) ||
-          tokens.contains(s.displayName.toLowerCase());
-    }).toList();
-    final missing = tokens.where((token) {
-      return !students.any(
-        (s) =>
-            s.email.toLowerCase() == token ||
-            s.uid.toLowerCase() == token ||
-            s.displayName.toLowerCase() == token,
-      );
-    }).toList();
+    final tokens = <String>{};
+    for (final chunk in chunks) {
+      final direct = students.any((s) => _studentMatchesToken(s, chunk));
+      if (direct || !chunk.contains(RegExp(r'\s+'))) {
+        tokens.add(chunk);
+      } else {
+        tokens.addAll(
+          chunk.split(RegExp(r'\s+')).where((t) => t.isNotEmpty),
+        );
+      }
+    }
+    final matched = students
+        .where((s) => tokens.any((token) => _studentMatchesToken(s, token)))
+        .toList();
+    final missing = tokens
+        .where((token) => !students.any((s) => _studentMatchesToken(s, token)))
+        .toList();
+    final newMatches =
+        matched.where((s) => !_selected.contains(s.uid)).toList();
     final capacityLeft = 200 - _selected.length;
-    final overflow = matched.length > capacityLeft;
+    final overflow = newMatches.length > capacityLeft;
     setState(() {
       if (capacityLeft > 0) {
-        _selected.addAll(matched.take(capacityLeft).map((s) => s.uid));
+        _selected.addAll(newMatches.take(capacityLeft).map((s) => s.uid));
       }
-      _bulkMessage = tokens.isEmpty
-          ? null
-          : overflow
+      _bulkMessage = overflow
           ? 'Class capacity reached: a session supports at most 200 students.'
           : missing.isEmpty
           ? 'Added ${matched.length} student(s).'
@@ -212,6 +244,9 @@ class _SessionEnrollmentSheetState
           schedule: widget.schedule,
           studentIds: students,
           duration: Duration(minutes: _minutes),
+          lateAfter: _lateAfterMinutes == null
+              ? null
+              : Duration(minutes: _lateAfterMinutes!),
           joinCode: _joinCode,
         );
       }
@@ -287,7 +322,39 @@ class _SessionEnrollmentSheetState
                           .toList(),
                       onChanged: _busy
                           ? null
-                          : (value) => setState(() => _minutes = value!),
+                          : (value) => setState(() {
+                              _minutes = value!;
+                              if (_lateAfterMinutes != null &&
+                                  _lateAfterMinutes! >= _minutes) {
+                                _lateAfterMinutes = null;
+                              }
+                            }),
+                    ),
+                    const SizedBox(height: 12),
+                    DropdownButtonFormField<int?>(
+                      key: ValueKey('late-$_minutes-$_lateAfterMinutes'),
+                      initialValue: _lateAfterMinutes,
+                      decoration: const InputDecoration(
+                        labelText: 'Mark late after',
+                      ),
+                      items: [
+                        const DropdownMenuItem<int?>(
+                          value: null,
+                          child: Text('No automatic late cutoff'),
+                        ),
+                        ...[5, 10, 15, 20, 30, 45, 60]
+                            .where((m) => m < _minutes)
+                            .map(
+                              (m) => DropdownMenuItem<int?>(
+                                value: m,
+                                child: Text('$m minutes'),
+                              ),
+                            ),
+                      ],
+                      onChanged: _busy
+                          ? null
+                          : (value) =>
+                                setState(() => _lateAfterMinutes = value),
                     ),
                     const SizedBox(height: 12),
                   ],
@@ -428,11 +495,21 @@ class _SessionEnrollmentSheetState
             TextButton(
               onPressed: _busy
                   ? null
-                  : () => setState(
-                      () => _selected.addAll(
-                        _visibleStudents(students).map((s) => s.uid),
-                      ),
-                    ),
+                  : () => setState(() {
+                      final visible = _visibleStudents(students)
+                          .where((s) => !_selected.contains(s.uid))
+                          .toList();
+                      final remaining = 200 - _selected.length;
+                      if (remaining > 0) {
+                        _selected.addAll(
+                          visible.take(remaining).map((s) => s.uid),
+                        );
+                      }
+                      if (visible.length > remaining) {
+                        _bulkMessage =
+                            'Class capacity reached: a session supports at most 200 students.';
+                      }
+                    }),
               child: const Text('Select all shown'),
             ),
             TextButton(

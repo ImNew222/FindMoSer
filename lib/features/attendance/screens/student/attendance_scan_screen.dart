@@ -38,6 +38,16 @@ class _AttendanceScanScreenState extends ConsumerState<AttendanceScanScreen>
   late final Animation<double> _pulseAnimation;
   late final Animation<double> _successScale;
 
+  Future<void> _setKeepScreenOn(bool enabled) async {
+    try {
+      await const MethodChannel(
+        'findmoser/system_settings',
+      ).invokeMethod('setKeepScreenOn', {'enabled': enabled});
+    } catch (_) {
+      // No-op on non-Android platforms or unit tests.
+    }
+  }
+
   @override
   void initState() {
     super.initState();
@@ -58,6 +68,14 @@ class _AttendanceScanScreenState extends ConsumerState<AttendanceScanScreen>
     );
     ref.listenManual(attendanceScanProvider, (previous, next) {
       if (previous?.phase == next.phase) return;
+      if (next.isScanning || next.isDwelling) {
+        unawaited(_setKeepScreenOn(true));
+      } else if (next.isSuccess ||
+          next.isFailed ||
+          next.phase == AttendanceScanPhase.pending ||
+          next.phase == AttendanceScanPhase.diagnostic) {
+        unawaited(_setKeepScreenOn(false));
+      }
       if (next.isSuccess) {
         _pulseController.stop();
         if (MediaQuery.disableAnimationsOf(context)) {
@@ -115,6 +133,7 @@ class _AttendanceScanScreenState extends ConsumerState<AttendanceScanScreen>
 
   @override
   void dispose() {
+    unawaited(_setKeepScreenOn(false));
     WidgetsBinding.instance.removeObserver(this);
     _pulseController.dispose();
     _successController.dispose();

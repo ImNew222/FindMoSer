@@ -14,6 +14,7 @@ class AttendanceRecord {
   final String attendanceStatus;
   final bool cached;
   final String? failureReason;
+  final String? lastCorrectionId;
 
   /// Rotating beacon codes seen during the dwell. Kept only on this phone
   /// (outbox) so an offline receipt can be verified when it syncs.
@@ -40,6 +41,7 @@ class AttendanceRecord {
     this.attendanceStatus = 'present',
     this.cached = false,
     this.failureReason,
+    this.lastCorrectionId,
     this.beaconCodes = const [],
   });
 
@@ -92,6 +94,7 @@ class AttendanceRecord {
         attendanceStatus: data['attendanceStatus'] as String? ?? 'present',
         cached: data['cached'] == true,
         failureReason: data['failureReason'] as String?,
+        lastCorrectionId: data['lastCorrectionId'] as String?,
         beaconCodes: (data['beaconCodes'] as List? ?? const [])
             .map((c) => BeaconCode.fromMap(Map<String, dynamic>.from(c as Map)))
             .toList(),
@@ -118,6 +121,7 @@ class AttendanceRecord {
     'attendanceStatus': attendanceStatus,
     'cached': cached,
     'failureReason': failureReason,
+    if (lastCorrectionId != null) 'lastCorrectionId': lastCorrectionId,
     'beaconCodes': beaconCodes.map((c) => c.toMap()).toList(),
   };
 
@@ -144,6 +148,7 @@ class AttendanceRecord {
     SyncStatus? syncStatus,
     DateTime? serverTimestamp,
     String? failureReason,
+    String? lastCorrectionId,
   }) => AttendanceRecord(
     id: id,
     studentId: studentId,
@@ -165,6 +170,7 @@ class AttendanceRecord {
     attendanceStatus: attendanceStatus,
     cached: cached,
     failureReason: failureReason,
+    lastCorrectionId: lastCorrectionId ?? this.lastCorrectionId,
     beaconCodes: beaconCodes,
   );
 }

@@ -144,6 +144,7 @@ class AttendanceSessionService {
     required ClassSchedule schedule,
     required List<String> studentIds,
     Duration duration = const Duration(minutes: 30),
+    Duration? lateAfter,
     String? joinCode,
   }) async {
     if (studentIds.isEmpty || studentIds.length > 200) {
@@ -152,6 +153,12 @@ class AttendanceSessionService {
     if (duration < const Duration(minutes: 1) ||
         duration > const Duration(hours: 4)) {
       throw ArgumentError('Choose an attendance window of 1–240 minutes.');
+    }
+    if (lateAfter != null &&
+        (lateAfter < const Duration(minutes: 1) || lateAfter >= duration)) {
+      throw ArgumentError(
+        'Late cutoff must be between 1 minute and the window length.',
+      );
     }
     if (schedule.roomName.trim().isEmpty || schedule.subject.trim().isEmpty) {
       throw StateError('Set the class subject and exact beacon room ID first.');
@@ -178,6 +185,8 @@ class AttendanceSessionService {
         'date': CampusTime.dateKey(now),
         'openedAt': FieldValue.serverTimestamp(),
         'closesAt': Timestamp.fromDate(now.add(duration)),
+        if (lateAfter != null)
+          'lateAfterAt': Timestamp.fromDate(now.add(lateAfter)),
         'status': 'open',
         'enrolledStudentIds': enrolled,
         // Publishes the class code students joined with, so a student who
@@ -283,8 +292,57 @@ class AttendanceSessionService {
       'attendanceStatus': status,
       'reason': explanation,
       'markedAt': FieldValue.serverTimestamp(),
-      if (name.isNotEmpty) 'studentName': name,
+      'studentName': name.isNotEmpty ? name : studentId,
     });
+  }
+
+  /// Batch-records the same audited mark for multiple enrolled students who
+  /// have no receipt in a closed session.
+  Future<int> markRemainingStudents({
+    required AttendanceSession session,
+    required String facultyId,
+    required Map<String, String> studentsToMark,
+    required String status,
+    required String reason,
+  }) async {
+    if (session.facultyId != facultyId) {
+      throw StateError('This is not your session.');
+    }
+    if (session.status != 'closed') {
+      throw StateError('Close attendance before issuing marks.');
+    }
+    if (!['absent', 'late', 'excused'].contains(status)) {
+      throw ArgumentError('Marks support absent, late, or excused.');
+    }
+    final explanation = reason.trim();
+    if (explanation.length < 10 || explanation.length > 500) {
+      throw ArgumentError('Provide a reason of 10–500 characters.');
+    }
+    final enrolled = session.enrolledStudentIds.toSet();
+    final targets = studentsToMark.entries
+        .where((e) => enrolled.contains(e.key))
+        .toList();
+    if (targets.isEmpty) return 0;
+
+    final batch = _db.batch();
+    for (final entry in targets) {
+      final name = entry.value.trim();
+      final ref = _db
+          .collection('attendance_marks')
+          .doc('${session.id}_${entry.key}');
+      batch.set(ref, {
+        'facultyId': facultyId,
+        'studentId': entry.key,
+        'sessionId': session.id,
+        'subject': session.subject,
+        'attendanceStatus': status,
+        'reason': explanation,
+        'markedAt': FieldValue.serverTimestamp(),
+        'studentName': name.isNotEmpty ? name : entry.key,
+      });
+    }
+    await batch.commit();
+    return targets.length;
   }
 
   Stream<List<AttendanceMark>> streamMarks({

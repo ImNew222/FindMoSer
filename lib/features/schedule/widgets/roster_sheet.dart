@@ -38,6 +38,45 @@ class RosterSheet extends ConsumerStatefulWidget {
 
 class _RosterSheetState extends ConsumerState<RosterSheet> {
   String _search = '';
+  bool _syncing = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _syncLinks(silent: true));
+  }
+
+  Future<void> _syncLinks({bool silent = false}) async {
+    if (_syncing) return;
+    setState(() => _syncing = true);
+    try {
+      final count = await ref.read(_rosterServiceProvider).syncLinks(
+        facultyId: widget.facultyId,
+        classId: widget.classId,
+      );
+      if (!silent && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              count > 0
+                  ? 'Linked $count student(s) by School ID.'
+                  : 'All matching students are already linked.',
+            ),
+          ),
+        );
+      }
+    } catch (_) {
+      if (!silent && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Could not sync links. Check your connection.'),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _syncing = false);
+    }
+  }
 
   void _showAddDialog() {
     final idController = TextEditingController();
@@ -97,7 +136,10 @@ class _RosterSheetState extends ConsumerState<RosterSheet> {
           ),
         ],
       ),
-    );
+    ).whenComplete(() {
+      idController.dispose();
+      nameController.dispose();
+    });
   }
 
   void _showCSVDialog() {
@@ -171,7 +213,7 @@ class _RosterSheetState extends ConsumerState<RosterSheet> {
           ),
         ],
       ),
-    );
+    ).whenComplete(csvController.dispose);
   }
 
   void _confirmDelete(RosterEntry entry) {
@@ -254,6 +296,17 @@ class _RosterSheetState extends ConsumerState<RosterSheet> {
                       onPressed: _showCSVDialog,
                       icon: const Icon(Icons.upload_outlined),
                       label: const Text('Import CSV'),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: _syncing ? null : () => _syncLinks(),
+                      icon: _syncing
+                          ? const SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.sync),
+                      label: const Text('Sync links'),
                     ),
                   ],
                 ),

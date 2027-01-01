@@ -10,6 +10,9 @@ class AttendanceSession {
   /// joined through the code late read the session; null for older sessions.
   final String? joinCode;
 
+  /// Optional cutoff after which verified check-ins are recorded as `late`.
+  final DateTime? lateAfterAt;
+
   const AttendanceSession({
     required this.id,
     required this.facultyId,
@@ -22,10 +25,13 @@ class AttendanceSession {
     required this.status,
     required this.enrolledStudentIds,
     this.joinCode,
+    this.lateAfterAt,
   });
 
   // For display only. Firestore rules enforce the server's deadline.
   bool get isOpen => status == 'open' && DateTime.now().isBefore(closesAt);
+  bool isLateAt(DateTime instant) =>
+      lateAfterAt != null && !instant.isBefore(lateAfterAt!);
 
   factory AttendanceSession.fromFirestore(DocumentSnapshot doc) {
     final data = doc.data() as Map<String, dynamic>;
@@ -43,6 +49,7 @@ class AttendanceSession {
       closesAt: (data['closesAt'] as Timestamp).toDate(),
       enrolledStudentIds: List<String>.from(data['enrolledStudentIds'] as List),
       joinCode: data['joinCode'] as String?,
+      lateAfterAt: (data['lateAfterAt'] as Timestamp?)?.toDate(),
     );
   }
 }

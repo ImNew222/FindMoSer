@@ -4,7 +4,7 @@ Attendance-first codebase: IoT beacon scanning (ESP32-C3 `FindMoSer_<Room>` with
 
 ## core/
 App-wide primitives that every feature may import.
-- `app_constants.dart` — collection names, BLE prefix, thresholds (`attendanceDwellSeconds: 15`, RSSI `-70`), rotating beacon code constants (`beaconCodeCompanyId`, `beaconCodeVersion`), `functionsRegion` (`asia-southeast1`), and route durations.
+- `app_constants.dart` — collection names, BLE prefix, thresholds (`attendanceDwellSeconds: 15`, unrestricted default RSSI `-127` with optional per-room calibration), rotating beacon code constants (`beaconCodeCompanyId`, `beaconCodeVersion`), `functionsRegion` (`asia-southeast1`), and route durations.
 - `app_routes.dart` — the only named routes: splash, login, register, account-access.
 - `app_theme.dart` — soft neumorphic theme.
 - `campus_time.dart` — Cebu (UTC+8) wall-clock/campus date. All session days/exports use this.

@@ -88,11 +88,12 @@
 
 // ─── Global Objects ───
 Adafruit_SSD1306 display(SCREEN_WIDTH, SCREEN_HEIGHT, &Wire, OLED_RESET);
+bool oledReady = false;
 #if ESP_ARDUINO_VERSION_MAJOR >= 4
+// Retained on Core 4.x until verified without createServer() via arduino-cli.
 BLEServer bleServer;
 BLEAdvertising bleAdvertising;
 #else
-BLEServer* pServer = nullptr;
 BLEAdvertising* pAdvertising = nullptr;
 #endif
 
@@ -142,6 +143,7 @@ static const unsigned char PROGMEM logo_bmp[] = {
 //  STARTUP ANIMATION
 // ═══════════════════════════════════════════════════════════
 void playStartupAnimation() {
+  if (!oledReady) return;
   // Frame 1: Logo fade in (draw expanding circles)
   for (int r = 1; r <= 20; r += 2) {
     display.clearDisplay();
@@ -230,40 +232,43 @@ void drawRadarPulse(int centerX, int centerY) {
 //  DRAW MAIN DISPLAY
 // ═══════════════════════════════════════════════════════════
 void drawMainDisplay() {
+  if (!oledReady) return;
+  // Alternate 1 px shift every minute to reduce OLED burn-in on static pixels.
+  int shift = (int)((millis() / 60000UL) & 1);
   display.clearDisplay();
 
   // ─── Top bar: "FindMoSer" + signal icon ───
   display.setTextSize(1);
   display.setTextColor(SSD1306_WHITE);
-  display.setCursor(0, 0);
+  display.setCursor(shift, shift);
   display.print("FindMoSer");
 
   // Signal strength bars (top right)
   for (int i = 0; i < 4; i++) {
     int barHeight = 3 + i * 2;
-    int barX = 108 + i * 5;
-    display.fillRect(barX, 9 - barHeight, 3, barHeight, SSD1306_WHITE);
+    int barX = 107 + shift + i * 5;
+    display.fillRect(barX, 9 + shift - barHeight, 3, barHeight, SSD1306_WHITE);
   }
 
   // Separator line
-  display.drawLine(0, 11, 127, 11, SSD1306_WHITE);
+  display.drawLine(0, 11 + shift, 127, 11 + shift, SSD1306_WHITE);
 
   // ─── Room name (large) ───
   display.setTextSize(2);
   int16_t x, y;
   uint16_t w, h;
   display.getTextBounds(ROOM_LABEL, 0, 0, &x, &y, &w, &h);
-  display.setCursor((128 - w) / 2, 16);
+  display.setCursor(((128 - w) / 2) + shift, 16 + shift);
   display.print(ROOM_LABEL);
 
   // ─── BLE Radar animation (center area) ───
-  drawRadarPulse(100, 38);
+  drawRadarPulse(100 + shift, 38 + shift);
 
   // BLE icon dot (center of radar)
-  display.fillCircle(100, 38, 2, SSD1306_WHITE);
+  display.fillCircle(100 + shift, 38 + shift, 2, SSD1306_WHITE);
 
   // ─── Bottom info bar ───
-  display.drawLine(0, 50, 127, 50, SSD1306_WHITE);
+  display.drawLine(0, 50 + shift, 127, 50 + shift, SSD1306_WHITE);
 
   // Uptime
   unsigned long upSec = (millis() - startTime) / 1000;
@@ -272,7 +277,7 @@ void drawMainDisplay() {
   unsigned long secs = upSec % 60;
 
   display.setTextSize(1);
-  display.setCursor(0, 54);
+  display.setCursor(shift, 53 + shift);
   display.print("UP ");
   if (hours > 0) {
     display.print(hours);
@@ -287,7 +292,7 @@ void drawMainDisplay() {
 
   // Code status (bottom right): CODE = rotating code live, SYNC = getting
   // time from Wi-Fi, NOCLK = no valid clock, so phones cannot check in.
-  display.setCursor(86, 54);
+  display.setCursor(85 + shift, 53 + shift);
   if (clockValid && currentCounter != 0) {
     display.printf("CODE %02lu", (unsigned long)(currentCounter % 100));
   } else if (syncState == SYNC_CONNECTING) {
@@ -321,7 +326,7 @@ bool parseKey() {
 
 // tag = HMAC-SHA256(key, "FMS1" | roomId | counter big-endian)[0..7]
 // Must match computeTag() in functions/src/beacon_code.js.
-void computeTagWith(const uint8_t* key, const char* room, uint32_t counter,
+bool computeTagWith(const uint8_t* key, const char* room, uint32_t counter,
                     uint8_t* tagOut) {
   uint8_t msg[64];
   size_t len = 0;
@@ -334,6 +339,7 @@ void computeTagWith(const uint8_t* key, const char* room, uint32_t counter,
   msg[len++] = (counter >> 8) & 0xFF;
   msg[len++] = counter & 0xFF;
   uint8_t digest[32] = {0};
+  bool ok = false;
 #if ESP_ARDUINO_VERSION_MAJOR >= 4
   if (psa_crypto_init() == PSA_SUCCESS) {
     psa_key_attributes_t attrs = PSA_KEY_ATTRIBUTES_INIT;
@@ -343,21 +349,28 @@ void computeTagWith(const uint8_t* key, const char* room, uint32_t counter,
     psa_key_id_t keyId = 0;
     if (psa_import_key(&attrs, key, 16, &keyId) == PSA_SUCCESS) {
       size_t macLen = 0;
-      psa_mac_compute(keyId, PSA_ALG_HMAC(PSA_ALG_SHA_256),
-                      msg, len, digest, sizeof(digest), &macLen);
+      if (psa_mac_compute(keyId, PSA_ALG_HMAC(PSA_ALG_SHA_256),
+                          msg, len, digest, sizeof(digest), &macLen) == PSA_SUCCESS &&
+          macLen == 32) {
+        ok = true;
+      }
       psa_destroy_key(keyId);
     }
     psa_reset_key_attributes(&attrs);
   }
 #else
-  mbedtls_md_hmac(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256),
-                  key, 16, msg, len, digest);
+  if (mbedtls_md_hmac(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256),
+                      key, 16, msg, len, digest) == 0) {
+    ok = true;
+  }
 #endif
+  if (!ok) return false;
   memcpy(tagOut, digest, CODE_TAG_BYTES);
+  return true;
 }
 
-void computeTag(uint32_t counter, uint8_t* tagOut) {
-  computeTagWith(beaconKey, BEACON_ROOM_ID, counter, tagOut);
+bool computeTag(uint32_t counter, uint8_t* tagOut) {
+  return computeTagWith(beaconKey, BEACON_ROOM_ID, counter, tagOut);
 }
 
 // Known-answer test shared with functions/test/beacon_code.test.js:
@@ -367,7 +380,7 @@ bool selfTestTag() {
   for (int i = 0; i < 16; i++) key[i] = i;
   const uint8_t expected[CODE_TAG_BYTES] = {0x90, 0x2d, 0x0d, 0xc9, 0x94, 0x30, 0x6e, 0xd2};
   uint8_t tag[CODE_TAG_BYTES];
-  computeTagWith(key, "Room305", 58000000UL, tag);
+  if (!computeTagWith(key, "Room305", 58000000UL, tag)) return false;
   return memcmp(tag, expected, CODE_TAG_BYTES) == 0;
 }
 
@@ -385,9 +398,12 @@ void applyAdvertisement(uint32_t counter) {
     mfgPayload[2] = (counter >> 16) & 0xFF;
     mfgPayload[3] = (counter >> 8) & 0xFF;
     mfgPayload[4] = counter & 0xFF;
-    computeTag(counter, mfgPayload + 5);
-    // Core 4.x prepends the 2-byte LE company ID and copies raw bytes directly.
-    adv.setManufacturerData(CODE_COMPANY_ID, mfgPayload, sizeof(mfgPayload));
+    if (computeTag(counter, mfgPayload + 5)) {
+      // Core 4.x prepends the 2-byte LE company ID and copies raw bytes directly.
+      adv.setManufacturerData(CODE_COMPANY_ID, mfgPayload, sizeof(mfgPayload));
+    } else {
+      Serial.println("[CODE] ❌ HMAC computation failed; omitting code payload.");
+    }
   }
   BLEAdvertisementData scanResponse;
   scanResponse.setName(BEACON_NAME);
@@ -407,14 +423,17 @@ void applyAdvertisement(uint32_t counter) {
     payload[4] = (counter >> 16) & 0xFF;
     payload[5] = (counter >> 8) & 0xFF;
     payload[6] = counter & 0xFF;
-    computeTag(counter, payload + 7);
+    if (computeTag(counter, payload + 7)) {
 #if ESP_ARDUINO_VERSION_MAJOR >= 3
-    String data;
-    data.concat(reinterpret_cast<const char*>(payload), sizeof(payload));
+      String data;
+      data.concat(reinterpret_cast<const char*>(payload), sizeof(payload));
 #else
-    std::string data(reinterpret_cast<char*>(payload), sizeof(payload));
+      std::string data(reinterpret_cast<char*>(payload), sizeof(payload));
 #endif
-    adv.setManufacturerData(data);
+      adv.setManufacturerData(data);
+    } else {
+      Serial.println("[CODE] ❌ HMAC computation failed; omitting code payload.");
+    }
   }
   BLEAdvertisementData scanResponse;
   scanResponse.setName(BEACON_NAME);
@@ -510,11 +529,15 @@ void setup() {
   Wire.begin(SDA_PIN, SCL_PIN);
 
   // Initialize OLED
-  if (!display.begin(SSD1306_SWITCHCAPVCC, SCREEN_ADDR)) {
+  oledReady = display.begin(SSD1306_SWITCHCAPVCC, SCREEN_ADDR);
+  if (!oledReady) {
     Serial.println("[OLED] ❌ SSD1306 not found! Check wiring.");
     // Continue without display — BLE still works
   } else {
     Serial.println("[OLED] ✅ Display initialized");
+    // Lower contrast to slow OLED burn-in on 24/7 classroom beacons.
+    display.ssd1306_command(SSD1306_SETCONTRAST);
+    display.ssd1306_command(0x4F);
     display.clearDisplay();
     display.display();
   }
@@ -534,11 +557,13 @@ void setup() {
   if (!keyOk || !hmacOk) {
     Serial.println(keyOk ? "[CODE] Halting: codes would not verify."
                          : "[CODE] ❌ BEACON_KEY_HEX must be 32 non-zero hex characters. Halting.");
-    display.clearDisplay();
-    display.setTextSize(1);
-    display.setCursor(0, 20);
-    display.print(keyOk ? "HMAC self-test fail" : "Bad BEACON_KEY_HEX");
-    display.display();
+    if (oledReady) {
+      display.clearDisplay();
+      display.setTextSize(1);
+      display.setCursor(0, 20);
+      display.print(keyOk ? "HMAC self-test fail" : "Bad BEACON_KEY_HEX");
+      display.display();
+    }
     while (true) delay(1000);
   }
 
@@ -553,18 +578,15 @@ void setup() {
 
   bleAdvertising = BLE.getAdvertising();
   bleAdvertising.setScanResponse(true);
-  bleAdvertising.setMinPreferred(0x06);
-  bleAdvertising.setMaxPreferred(0x12);
   bleAdvertising.setInterval(ADV_INTERVAL_MS, ADV_INTERVAL_MS);
 #else
   BLEDevice::init(BEACON_NAME);
-  pServer = BLEDevice::createServer();
   BLEDevice::setPower(ESP_PWR_LVL_P9);
 
   pAdvertising = BLEDevice::getAdvertising();
+  // Scannable but non-connectable so a client connecting cannot halt room advertising.
+  pAdvertising->setAdvertisementType(ADV_TYPE_SCAN_IND);
   pAdvertising->setScanResponse(true);
-  pAdvertising->setMinPreferred(0x06);
-  pAdvertising->setMaxPreferred(0x12);
 
   uint16_t advInterval = (uint16_t)(ADV_INTERVAL_MS / 0.625);
   pAdvertising->setMinInterval(advInterval);
@@ -593,14 +615,14 @@ void setup() {
 void loop() {
   unsigned long now = millis();
 
-  // Update radar animation every 80ms
-  if (now - lastRadarUpdate >= 80) {
+  // Update radar animation every 160ms
+  if (now - lastRadarUpdate >= 160) {
     radarFrame = (radarFrame + 1) % 24;
     lastRadarUpdate = now;
   }
 
-  // Refresh OLED display every 100ms
-  if (now - lastDisplayUpdate >= 100) {
+  // Refresh OLED display every 500ms
+  if (now - lastDisplayUpdate >= 500) {
     drawMainDisplay();
     lastDisplayUpdate = now;
   }

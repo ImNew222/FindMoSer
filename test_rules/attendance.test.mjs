@@ -26,13 +26,54 @@ beforeEach(async()=>{
   await batch.commit();
  });
 });
-test('clients can never create receipts: only the submitAttendance function can',async()=>{
- // Even a perfectly valid-looking receipt is refused. The Cloud Function
- // (Admin SDK) re-checks it and verifies the rotating beacon code.
- await assertFails(setDoc(doc(auth('alice'),'attendance/session1_alice'),attendance()));
+test('valid enrolled student creates receipt; invalid actors and evidence fail',async()=>{
+ // Active enrolled student on bound device succeeds (including weak -85 dBm by default).
+ await assertSucceeds(setDoc(doc(auth('alice'),'attendance/session1_alice'),attendance({rssi:-85})));
+ // Other students, faculty, and admins cannot create alice's receipt.
  await assertFails(setDoc(doc(auth('bob'),'attendance/session1_alice'),attendance()));
  await assertFails(setDoc(doc(auth('teacher'),'attendance/session1_alice'),attendance()));
  await assertFails(setDoc(doc(auth('adminx'),'attendance/session1_alice'),attendance()));
+ // Wrong room / wrong device / duplicate overwrite all fail.
+ await assertFails(setDoc(doc(auth('alice'),'attendance/session1_alice'),attendance({rssi:-50})));
+ await assertFails(setDoc(doc(auth('bob'),'attendance/session1_bob'),attendance({studentId:'bob',studentName:'Bob',deviceId:'1123456789abcdef'})));
+ // Deactivated student fails closed.
+ await admin(db=>setDoc(doc(db,'users/alice'),{deactivated:true},{merge:true}));
+ await assertFails(setDoc(doc(auth('alice'),'attendance/session_deact_alice'),attendance({sessionId:'session_deact'})));
+});
+test('Spark validScan enforces late join-code membership, early close, marks, RSSI calibration, and late cutoff',async()=>{
+ // 1. Late join-code member can create a receipt.
+ await admin(async db=>{
+  const b=writeBatch(db);
+  b.set(doc(db,'attendance_sessions/s_code'),session({joinCode:'COD123',enrolledStudentIds:['eve']}));
+  b.set(doc(db,'class_codes/COD123'),{facultyId:'teacher',classId:'class1',subject:'IT 101',roomName:'Room305',dayOfWeek:'Wednesday',startTime:'09:00',endTime:'10:00'});
+  b.set(doc(db,'class_codes/COD123/members/alice'),{studentId:'alice',joinedAt:Timestamp.now()});
+  await b.commit();
+ });
+ await assertSucceeds(setDoc(doc(auth('alice'),'attendance/s_code_alice'),attendance({sessionId:'s_code'})));
+ // 2. Early-closed session rejects scans taken at/after closedAt.
+ const closedAt=Timestamp.fromMillis(Date.now()-30000);
+ await admin(db=>setDoc(doc(db,'attendance_sessions/s_early'),session({status:'closed',closedAt,openedAt:Timestamp.fromMillis(Date.now()-120000),closesAt:Timestamp.fromMillis(Date.now()+600000)})));
+ await assertFails(setDoc(doc(auth('alice'),'attendance/s_early_alice'),attendance({sessionId:'s_early',localTimestamp:Timestamp.now()})));
+ await assertSucceeds(setDoc(doc(auth('alice'),'attendance/s_early_alice'),attendance({sessionId:'s_early',localTimestamp:Timestamp.fromMillis(Date.now()-60000)})));
+ // 3. Existing faculty mark blocks receipt creation.
+ await admin(async db=>{
+  const b=writeBatch(db);
+  b.set(doc(db,'attendance_sessions/s_marked'),session());
+  b.set(doc(db,'attendance_marks/s_marked_alice'),{facultyId:'teacher',studentId:'alice',sessionId:'s_marked',subject:'IT 101',attendanceStatus:'absent',studentName:'Alice',reason:'Marked absent before offline sync.',markedAt:Timestamp.now()});
+  await b.commit();
+ });
+ await assertFails(setDoc(doc(auth('alice'),'attendance/s_marked_alice'),attendance({sessionId:'s_marked'})));
+ // 4. Optional calibrated room rssiThreshold enforces cutoff.
+ await admin(db=>setDoc(doc(db,'rooms/Room305'),{roomName:'Room305',beaconId:'FindMoSer_Room305',rssiThreshold:-70}));
+ await admin(db=>setDoc(doc(db,'attendance_sessions/s_rssi'),session()));
+ await assertFails(setDoc(doc(auth('alice'),'attendance/s_rssi_alice'),attendance({sessionId:'s_rssi',rssi:-71})));
+ await assertSucceeds(setDoc(doc(auth('alice'),'attendance/s_rssi_alice'),attendance({sessionId:'s_rssi',rssi:-70})));
+ // 5. Optional lateAfterAt enforces present vs late status.
+ await admin(db=>setDoc(doc(db,'attendance_sessions/s_late'),session({openedAt:Timestamp.fromMillis(Date.now()-120000),lateAfterAt:Timestamp.fromMillis(Date.now()-30000),closesAt:Timestamp.fromMillis(Date.now()+600000)})));
+ await assertFails(setDoc(doc(auth('alice'),'attendance/s_late_alice'),attendance({sessionId:'s_late',localTimestamp:Timestamp.fromMillis(Date.now()-5000),attendanceStatus:'present'})));
+ await assertSucceeds(setDoc(doc(auth('alice'),'attendance/s_late_alice'),attendance({sessionId:'s_late',localTimestamp:Timestamp.fromMillis(Date.now()-5000),attendanceStatus:'late'})));
+ await admin(db=>setDoc(doc(db,'attendance_sessions/s_ontime'),session({openedAt:Timestamp.fromMillis(Date.now()-120000),lateAfterAt:Timestamp.fromMillis(Date.now()+60000),closesAt:Timestamp.fromMillis(Date.now()+600000)})));
+ await assertSucceeds(setDoc(doc(auth('alice'),'attendance/s_ontime_alice'),attendance({sessionId:'s_ontime',localTimestamp:Timestamp.fromMillis(Date.now()-5000),attendanceStatus:'present'})));
 });
 test('beacon keys are unreadable and unwritable by every client',async()=>{
  await admin(db=>setDoc(doc(db,'beacon_keys/Room305'),{keyHex:'00'.repeat(16),roomId:'Room305'}));
@@ -267,8 +308,6 @@ test('admin soft-deactivation only touches students and is reversible',async()=>
   await assertSucceeds(updateDoc(doc(adm,'users/alice'),{deactivated:false}));
 });
 test('a deactivated student cannot file device requests',async()=>{
-  // Scan submission for deactivated students is refused by the Cloud Function
-  // (functions/test/validate.test.js).
   await admin(async db=>{await setDoc(doc(db,'users/alice'),{deactivated:true},{merge:true});});
   await assertFails(setDoc(doc(auth('alice'),'device_change_requests/alice'),{studentId:'alice',newDeviceId:'3123456789abcdef',reason:'My original phone was lost at the fest.',status:'pending',requestedAt:serverTimestamp()}));
 });
@@ -282,4 +321,80 @@ test('admin force-unbind is atomic across profile and ownership row',async()=>{
   unbind.update(doc(adm,'users/alice'),{deviceId:deleteField()});
   unbind.delete(doc(adm,`device_bindings/${device}`));
   await assertSucceeds(unbind.commit());
+});
+test('re-closing an already closed session is rejected',async()=>{
+  await assertSucceeds(updateDoc(doc(auth('teacher'),'attendance_sessions/session1'),{status:'closed',closedAt:serverTimestamp()}));
+  await assertFails(updateDoc(doc(auth('teacher'),'attendance_sessions/session1'),{status:'closed',closedAt:serverTimestamp()}));
+});
+test('student registration validates schoolId type and length',async()=>{
+  const baseProfile=(uid,dev,schoolId)=>({displayName:'Student',email:`${uid}@cec.test`,role:'student',department:'BSIT',facultyApproved:false,deviceId:dev,schoolId,createdAt:serverTimestamp()});
+  for (const [uid,dev,bad] of [['bad1','4123456789abcdef',''],['bad2','5123456789abcdef','x'.repeat(51)]]) {
+    const db=auth(uid); const b=writeBatch(db);
+    b.set(doc(db,`users/${uid}`),baseProfile(uid,dev,bad));
+    b.set(doc(db,`device_bindings/${dev}`),{uid,createdAt:serverTimestamp()});
+    await assertFails(b.commit());
+  }
+  const db=auth('goodsid'); const dev='6123456789abcdef'; const b=writeBatch(db);
+  b.set(doc(db,'users/goodsid'),baseProfile('goodsid',dev,'2023-00123'));
+  b.set(doc(db,`device_bindings/${dev}`),{uid:'goodsid',createdAt:serverTimestamp()});
+  await assertSucceeds(b.commit());
+});
+test('admin device-change approval fails without matching device_bindings entry',async()=>{
+  const nb='7123456789abcdef';
+  await assertSucceeds(setDoc(doc(auth('alice'),'device_change_requests/alice'),{studentId:'alice',newDeviceId:nb,reason:'My original phone was replaced.',status:'pending',requestedAt:serverTimestamp()}));
+  const adm=env.authenticatedContext('adminx',{email:'adminx@cec.test'}).firestore();
+  const partial=writeBatch(adm);
+  partial.update(doc(adm,'users/alice'),{deviceId:nb});
+  partial.update(doc(adm,'device_change_requests/alice'),{status:'approved',decidedAt:serverTimestamp(),decidedBy:'adminx',previousDeviceId:device});
+  await assertFails(partial.commit());
+});
+test('attendance session validates optional lateAfterAt cutoff',async()=>{
+  const t=auth('teacher');
+  const closesAt=Timestamp.fromMillis(Date.now()+30*60000);
+  await assertSucceeds(setDoc(doc(t,'attendance_sessions/latevalid'),session({openedAt:serverTimestamp(),closesAt,lateAfterAt:Timestamp.fromMillis(Date.now()+10*60000)})));
+  await assertFails(setDoc(doc(t,'attendance_sessions/latepast'),session({openedAt:serverTimestamp(),closesAt,lateAfterAt:Timestamp.fromMillis(Date.now()-60000)})));
+  await assertFails(setDoc(doc(t,'attendance_sessions/lateafterclose'),session({openedAt:serverTimestamp(),closesAt,lateAfterAt:closesAt})));
+});
+test('admin device-change approval atomically deletes previous binding and supports same-uid existing binding',async()=>{
+  const adm=env.authenticatedContext('adminx',{email:'adminx@cec.test'}).firestore();
+  const nb='8123456789abcdef';
+  await assertSucceeds(setDoc(doc(auth('alice'),'device_change_requests/alice'),{studentId:'alice',newDeviceId:nb,reason:'Replaced phone needs previous binding released.',status:'pending',requestedAt:serverTimestamp()}));
+  // Cannot delete a binding while user still points to it.
+  await assertFails(deleteDoc(doc(adm,`device_bindings/${device}`)));
+  // Atomic rebind + release old binding succeeds.
+  const b=writeBatch(adm);
+  b.update(doc(adm,'users/alice'),{deviceId:nb});
+  b.update(doc(adm,'device_change_requests/alice'),{status:'approved',decidedAt:serverTimestamp(),decidedBy:'adminx',previousDeviceId:device});
+  b.set(doc(adm,`device_bindings/${nb}`),{uid:'alice',createdAt:serverTimestamp()});
+  b.delete(doc(adm,`device_bindings/${device}`));
+  await assertSucceeds(b.commit());
+  // Previous binding is freed.
+  const oldSnap=await getDoc(doc(adm,`device_bindings/${device}`));
+  if(oldSnap.exists()) throw new Error('expected old binding to be deleted');
+  // Same-uid already-bound device approval succeeds without overwriting device_bindings.
+  await assertSucceeds(setDoc(doc(auth('alice'),'device_change_requests/alice'),{studentId:'alice',newDeviceId:nb,reason:'Re-requesting device already bound to my account.',status:'pending',requestedAt:serverTimestamp()}));
+  const b2=writeBatch(adm);
+  b2.update(doc(adm,'users/alice'),{deviceId:nb});
+  b2.update(doc(adm,'device_change_requests/alice'),{status:'approved',decidedAt:serverTimestamp(),decidedBy:'adminx',previousDeviceId:nb});
+  await assertSucceeds(b2.commit());
+});
+test('admin can emergency-close an open session only',async()=>{
+  const adm=env.authenticatedContext('adminx',{email:'adminx@cec.test'}).firestore();
+  await assertFails(updateDoc(doc(adm,'attendance_sessions/session1'),{enrolledStudentIds:['bob']}));
+  await assertSucceeds(updateDoc(doc(adm,'attendance_sessions/session1'),{status:'closed',closedAt:serverTimestamp()}));
+  await assertFails(updateDoc(doc(adm,'attendance_sessions/session1'),{status:'closed',closedAt:serverTimestamp()}));
+});
+test('only admins can create, calibrate, clear rssiThreshold, and delete rooms',async()=>{
+  const adm=env.authenticatedContext('adminx',{email:'adminx@cec.test'}).firestore();
+  const ref=doc(adm,'rooms/Room401');
+  const valid={id:'Room401',roomName:'Room 401',label:'Room 401',building:'Main Building',floor:4,beaconId:'FindMoSer_Room401',rssiThreshold:-72,updatedAt:serverTimestamp()};
+  await assertFails(setDoc(doc(auth('alice'),'rooms/Room401'),valid));
+  await assertFails(setDoc(doc(auth('teacher'),'rooms/Room401'),valid));
+  await assertSucceeds(setDoc(ref,valid));
+  for (const bad of [-128,-19,'bad']) {
+    await assertFails(updateDoc(ref,{rssiThreshold:bad}));
+  }
+  await assertSucceeds(updateDoc(ref,{rssiThreshold:deleteField(),updatedAt:serverTimestamp()}));
+  await assertFails(deleteDoc(doc(auth('teacher'),'rooms/Room401')));
+  await assertSucceeds(deleteDoc(ref));
 });

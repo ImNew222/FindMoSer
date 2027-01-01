@@ -29,7 +29,7 @@ Operational checklist for the FindMoSer BLE attendance pilot at Cebu Eastern Col
   ```
 
 - Copy `esp32/findmoser_beacon/beacon_config.example.h` to `beacon_config.h`, paste `BEACON_ROOM_ID` and `BEACON_KEY_HEX` plus 2.4 GHz Wi-Fi credentials, and flash (see [esp32/README.md](../esp32/README.md)). Wi-Fi is used only at boot and every 6 hours for NTP sync.
-- Faculty schedules store the exact room string; attendance verifies the room name, rotating 30-second beacon code, a −70 dBm threshold, and 15 seconds of continuous fresh readings.
+- Faculty schedules store the exact room string; attendance verifies the room name, rotating 30-second beacon code, and 15 seconds of continuous fresh readings (default RSSI floor is unrestricted `-127 dBm`; add `--rssi <-127..-20>` or `--clear-rssi` to `npm run provision-beacon` to set or clear an optional calibrated threshold per room). Sessions also support an optional automatic Present/Late cutoff.
 
 > **Limitations:** Rotating 30-second HMAC codes block casual beacon-name spoofing (e.g., nRF Connect). Live relay of a real beacon's current 30-second code, phone hand-over, and client binary attestation remain out of scope. Do not claim proxy-proof attendance.
 

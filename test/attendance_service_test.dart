@@ -261,7 +261,7 @@ void main() {
         _record(service, beaconId: 'FindMoSer_Room306'),
         throwsStateError,
       );
-      await expectLater(_record(service, rssi: -71), throwsStateError);
+      await expectLater(_record(service, rssi: -128), throwsStateError);
       await expectLater(_record(service, dwellSeconds: 14), throwsStateError);
       expect((await db.collection('attendance').get()).docs, isEmpty);
       expect(await outbox.read(_uid), isEmpty);
@@ -269,22 +269,64 @@ void main() {
   );
 
   test(
-    'empty beaconCodes throws StateError and writes nothing to Firestore or outbox',
+    'default RSSI allows weak readings while calibrated room threshold enforces cutoff',
     () async {
       final db = FakeFirebaseFirestore();
       await _seed(db);
       final outbox = AttendanceOutbox();
-      final service = _svc(
+      final service = _svc(db: db, outbox: outbox, currentUid: () => _uid);
+      expect(await _record(service, rssi: -85), _id);
+
+      // With an explicit room threshold configured, preflight picks it up and enforces it.
+      final db2 = FakeFirebaseFirestore();
+      await _seed(db2);
+      await db2.collection('rooms').doc('Room305').set({'rssiThreshold': -70});
+      final service2 = _svc(db: db2, outbox: AttendanceOutbox(), currentUid: () => _uid);
+      await service2.preflightSession(
+        sessionId: _session,
+        studentId: _uid,
+        deviceId: _phone,
+      );
+      expect(service2.rssiThresholdForSession(_session, _uid), -70);
+      await expectLater(_record(service2, rssi: -71), throwsStateError);
+    },
+  );
+
+  test(
+    'empty beaconCodes fails when requireBeaconCode is true and succeeds on Spark mode with late status',
+    () async {
+      final db = FakeFirebaseFirestore();
+      await _seed(db);
+      final outbox = AttendanceOutbox();
+      final strictService = AttendanceService(
         db: db,
         outbox: outbox,
         currentUid: () => _uid,
+        requireBeaconCode: true,
+        submitter: (record) => db
+            .collection('attendance')
+            .doc(record.id)
+            .set(record.toFirestore()),
       );
       await expectLater(
-        _record(service, beaconCodes: const []),
+        _record(strictService, beaconCodes: const []),
         throwsStateError,
       );
       expect((await db.collection('attendance').get()).docs, isEmpty);
       expect(await outbox.read(_uid), isEmpty);
+
+      // Default Spark mode allows empty beaconCodes and records late after lateAfterAt.
+      await db.collection('attendance_sessions').doc(_session).update({
+        'lateAfterAt': Timestamp.fromDate(
+          DateTime.now().subtract(const Duration(minutes: 1)),
+        ),
+      });
+      final sparkService = _svc(db: db, outbox: outbox, currentUid: () => _uid);
+      expect(await _record(sparkService, beaconCodes: const []), _id);
+      final saved = AttendanceRecord.fromFirestore(
+        await db.collection('attendance').doc(_id).get(),
+      );
+      expect(saved.attendanceStatus, 'late');
     },
   );
 
@@ -771,5 +813,164 @@ void main() {
         );
       },
     );
+
+    test(
+      'yesterday pending and failed outbox receipts stay visible after midnight',
+      () async {
+        final db = FakeFirebaseFirestore();
+        final outbox = AttendanceOutbox();
+        await outbox.put(
+          _receipt(status: SyncStatus.pending, date: '2026-10-01'),
+        );
+        await outbox.put(
+          AttendanceRecord(
+            id: 'other_session_$_uid',
+            studentId: _uid,
+            studentName: 'Verified Name',
+            facultyId: 'faculty-one',
+            classId: 'class-one',
+            sessionId: 'other_session',
+            subject: 'Networks',
+            beaconId: 'FindMoSer_Room305',
+            roomId: 'Room305',
+            zoneName: 'Room305',
+            rssi: -64,
+            dwellSeconds: 15,
+            deviceId: _phone,
+            localTimestamp: DateTime.now().subtract(const Duration(days: 1)),
+            date: '2026-10-01',
+            syncStatus: SyncStatus.failed,
+            failureReason: 'Rejected',
+          ),
+        );
+        final service = AttendanceService(
+          db: db,
+          outbox: outbox,
+          currentUid: () => _uid,
+          submitter: (_) async {
+            throw FirebaseException(
+              plugin: 'cloud_functions',
+              code: 'unavailable',
+            );
+          },
+        );
+        final items = await service
+            .streamStudentAttendanceToday(_uid, date: '2026-10-02')
+            .firstWhere((list) => list.length == 2)
+            .timeout(const Duration(seconds: 2));
+        expect(items.map((r) => r.syncStatus).toSet(), {
+          SyncStatus.pending,
+          SyncStatus.failed,
+        });
+      },
+    );
+
+    test(
+      'CSV includes Student Name, School ID, and correction Notes when provided',
+      () {
+        final service = _svc(
+          db: FakeFirebaseFirestore(),
+          currentUid: () => _uid,
+        );
+        final corrected = _receipt(status: SyncStatus.synced).copyWith(
+          serverTimestamp: DateTime.utc(2026, 10, 8, 2),
+          lastCorrectionId: 'corr-1',
+        );
+        final session = AttendanceSession(
+          id: _session,
+          facultyId: 'faculty-one',
+          classId: 'class-one',
+          subject: 'Programming',
+          roomId: 'Room305',
+          date: '2026-10-08',
+          status: 'closed',
+          openedAt: DateTime.utc(2026, 10, 8),
+          closesAt: DateTime.utc(2026, 10, 8, 1),
+          enrolledStudentIds: [_uid, 'absent-student'],
+        );
+        final csv = service.buildAttendanceCsv(
+          records: [corrected],
+          sessions: [session],
+          marks: const [],
+          studentNames: {'absent-student': 'Ben Absent'},
+          studentSchoolIds: {
+            _uid: '2023-00100',
+            'absent-student': '2023-00200',
+          },
+          correctionNotes: {corrected.id: 'Verified with adviser.'},
+        );
+        final rows = csv.split('\r\n').where((r) => r.isNotEmpty).toList();
+        expect(rows[0], contains('"Student Name","School ID"'));
+        expect(rows[1], contains('"2023-00100"'));
+        expect(rows[1], contains('"Verified with adviser."'));
+        expect(rows[2], contains('"absent-student","Ben Absent","2023-00200"'));
+      },
+    );
+
+    test('openSession supports lateAfter cutoff and rejects invalid cutoff', () async {
+      final db = FakeFirebaseFirestore();
+      await db.doc('users/faculty-one/class_schedule/class-one').set({
+        ...schedule.toFirestore(),
+        'studentIds': ['a'],
+      });
+      final service = AttendanceSessionService(db: db);
+      await expectLater(
+        service.openSession(
+          facultyId: 'faculty-one',
+          schedule: schedule,
+          studentIds: ['a'],
+          duration: const Duration(minutes: 30),
+          lateAfter: const Duration(minutes: 30),
+        ),
+        throwsArgumentError,
+      );
+      final id = await service.openSession(
+        facultyId: 'faculty-one',
+        schedule: schedule,
+        studentIds: ['a'],
+        duration: const Duration(minutes: 30),
+        lateAfter: const Duration(minutes: 10),
+      );
+      final doc = await db.collection('attendance_sessions').doc(id).get();
+      expect(doc.data()?['lateAfterAt'], isA<Timestamp>());
+    });
+
+    test('markRemainingStudents writes batch marks for enrolled students', () async {
+      final db = FakeFirebaseFirestore();
+      final service = AttendanceSessionService(db: db);
+      final closed = AttendanceSession(
+        id: 'sess-bulk',
+        facultyId: 'faculty-one',
+        classId: 'class-one',
+        subject: 'Programming',
+        roomId: 'Room305',
+        date: '2026-10-08',
+        openedAt: DateTime.utc(2026, 10, 8),
+        closesAt: DateTime.utc(2026, 10, 8, 1),
+        status: 'closed',
+        enrolledStudentIds: const ['s1', 's2'],
+      );
+      final count = await service.markRemainingStudents(
+        session: closed,
+        facultyId: 'faculty-one',
+        studentsToMark: const {
+          's1': 'Student One',
+          's2': '',
+          'outsider': 'Not Enrolled',
+        },
+        status: 'absent',
+        reason: 'Absent when session closed.',
+      );
+      expect(count, 2);
+      final s1 = await db.collection('attendance_marks').doc('sess-bulk_s1').get();
+      final s2 = await db.collection('attendance_marks').doc('sess-bulk_s2').get();
+      final outsider = await db
+          .collection('attendance_marks')
+          .doc('sess-bulk_outsider')
+          .get();
+      expect(s1.data()?['studentName'], 'Student One');
+      expect(s2.data()?['studentName'], 's2');
+      expect(outsider.exists, isFalse);
+    });
   });
 }

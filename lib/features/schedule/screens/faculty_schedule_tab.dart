@@ -124,6 +124,32 @@ class _FacultyScheduleTabState extends ConsumerState<FacultyScheduleTab> {
                                     ),
                                   ),
                                   IconButton(
+                                    tooltip: 'Edit scheduled class',
+                                    onPressed: () =>
+                                        ScheduleDialogs.showEditClass(
+                                          context: context,
+                                          facultyId: user.uid,
+                                          schedule: schedule,
+                                        ),
+                                    icon: const Icon(
+                                      Icons.edit_outlined,
+                                      color: AppTheme.primary,
+                                    ),
+                                  ),
+                                  IconButton(
+                                    tooltip: 'Duplicate to other days',
+                                    onPressed: () =>
+                                        ScheduleDialogs.showDuplicateClass(
+                                          context: context,
+                                          facultyId: user.uid,
+                                          schedule: schedule,
+                                        ),
+                                    icon: const Icon(
+                                      Icons.copy_all_outlined,
+                                      color: AppTheme.primary,
+                                    ),
+                                  ),
+                                  IconButton(
                                     tooltip: 'Delete scheduled class',
                                     onPressed: () =>
                                         ScheduleDialogs.confirmDelete(

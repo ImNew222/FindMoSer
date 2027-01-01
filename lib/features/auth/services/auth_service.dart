@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../../../core/app_constants.dart';
 import 'account_access.dart';
 import 'device_id_service.dart';
@@ -102,15 +103,28 @@ class AuthService {
     }
   }
 
+  static const _transientFirestoreCodes = {
+    'unavailable',
+    'deadline-exceeded',
+    'network-request-failed',
+    'aborted',
+    'internal',
+    'unknown',
+  };
+
   /// Server-source reads fail with a retryable type when the device is
-  /// offline; the connected-device session is never destroyed for that.
+  /// offline; definitive errors (e.g. permission-denied) are rethrown so the
+  /// account gate does not mistake them for a connectivity outage.
   Future<T> _serverRead<T>(Future<T> Function() action) async {
     try {
       return await action();
     } on TimeoutException {
       throw const SessionUnavailableException();
-    } on FirebaseException {
-      throw const SessionUnavailableException();
+    } on FirebaseException catch (error) {
+      if (_transientFirestoreCodes.contains(error.code)) {
+        throw const SessionUnavailableException();
+      }
+      rethrow;
     }
   }
 
@@ -169,25 +183,6 @@ class AuthService {
         });
       }
       await batch.commit();
-      // Auto-link: match roster entries across all classes.
-      if (role == AppConstants.roleStudent &&
-          schoolId != null &&
-          schoolId.trim().isNotEmpty) {
-        try {
-          final rosterMatches = await _firestore
-              .collectionGroup('roster')
-              .where('schoolId', isEqualTo: schoolId.trim())
-              .get();
-          for (final doc in rosterMatches.docs) {
-            await doc.reference.update({
-              'uid': createdUser.uid,
-              'status': 'linked',
-            });
-          }
-        } catch (_) {
-          // Auto-link is best-effort; registration succeeds regardless.
-        }
-      }
       profileCommitted = true;
       return user;
     } catch (error) {
@@ -207,7 +202,18 @@ class AuthService {
     }
   }
 
-  Future<void> signOut() => _auth.signOut();
+  Future<void> signOut() async {
+    final uid = _auth.currentUser?.uid;
+    await _auth.signOut();
+    if (uid != null) {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.remove('cached_access_$uid');
+      } catch (_) {
+        // Best-effort cache cleanup; ignore when prefs are unavailable.
+      }
+    }
+  }
 
   /// The reset link always goes to the email owner's inbox, so an attacker
   /// who types someone else's address only reaches that person's own mail.

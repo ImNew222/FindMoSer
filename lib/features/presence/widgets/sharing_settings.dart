@@ -21,12 +21,13 @@ class _SharingSettingsState extends ConsumerState<SharingSettings> {
   bool _saving = false;
   bool _testing = false;
 
-  Future<void> _save(Future<void> Function(String uid) action) async {
+  Future<bool> _save(Future<void> Function(String uid) action) async {
     final uid = ref.read(authStateProvider).value?.uid;
-    if (uid == null || _saving) return;
+    if (uid == null || _saving) return false;
     setState(() => _saving = true);
     try {
       await action(uid);
+      return true;
     } catch (error) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -37,6 +38,7 @@ class _SharingSettingsState extends ConsumerState<SharingSettings> {
           ),
         );
       }
+      return false;
     } finally {
       if (mounted) setState(() => _saving = false);
     }
@@ -106,20 +108,25 @@ class _SharingSettingsState extends ConsumerState<SharingSettings> {
         );
       } else {
         final uid = ref.read(authStateProvider).value?.uid;
+        var updated = false;
         if (uid != null) {
-          await ref.read(firestoreServiceProvider).updateFacultyLocation(
+          updated = await ref.read(firestoreServiceProvider).updateFacultyLocation(
             facultyId: uid,
             roomId: beacon.roomId,
             beaconId: beacon.deviceName,
           );
-          await ref.read(presenceServiceProvider).sync(uid);
+          if (updated) {
+            await ref.read(presenceServiceProvider).sync(uid);
+          }
         }
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
-              backgroundColor: Colors.green.shade800,
+              backgroundColor: updated ? Colors.green.shade800 : AppTheme.warning,
               content: Text(
-                'Updated to ${beacon.roomId} (${beacon.signalLabel}, ${beacon.rssi} dBm)!',
+                updated
+                    ? 'Updated to ${beacon.roomId} (${beacon.signalLabel}, ${beacon.rssi} dBm)!'
+                    : 'Detected ${beacon.roomId}, but sharing is paused or outside your sharing hours.',
               ),
             ),
           );
@@ -179,7 +186,7 @@ class _SharingSettingsState extends ConsumerState<SharingSettings> {
               ),
               const SizedBox(height: 8),
               const Text(
-                'Manually set your room or change it instantly for defense testing:',
+                'Manually set your current room for students to see:',
                 style: TextStyle(color: AppTheme.textSecondary, fontSize: 13),
               ),
               const SizedBox(height: 16),
@@ -216,28 +223,30 @@ class _SharingSettingsState extends ConsumerState<SharingSettings> {
     if (selected != null && mounted) {
       setState(() => _saving = true);
       try {
-        if (selected.isEmpty) {
-          await ref.read(firestoreServiceProvider).updateFacultyLocation(
-            facultyId: uid,
-            roomId: '',
-            beaconId: '',
-          );
-        } else {
-          await ref.read(firestoreServiceProvider).updateFacultyLocation(
-            facultyId: uid,
-            roomId: selected,
-            beaconId: 'FindMoSer_$selected',
-          );
+        final updated = selected.isEmpty
+            ? await ref.read(firestoreServiceProvider).updateFacultyLocation(
+                facultyId: uid,
+                roomId: '',
+                beaconId: '',
+              )
+            : await ref.read(firestoreServiceProvider).updateFacultyLocation(
+                facultyId: uid,
+                roomId: selected,
+                beaconId: 'FindMoSer_$selected',
+              );
+        if (updated) {
+          await ref.read(presenceServiceProvider).sync(uid);
         }
-        await ref.read(presenceServiceProvider).sync(uid);
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
-              backgroundColor: Colors.green.shade800,
+              backgroundColor: updated ? Colors.green.shade800 : AppTheme.warning,
               content: Text(
-                selected.isEmpty
-                    ? 'Room cleared.'
-                    : 'Location updated to $selected!',
+                updated
+                    ? (selected.isEmpty
+                        ? 'Room cleared.'
+                        : 'Location updated to $selected!')
+                    : 'Could not update room while sharing is paused or outside your sharing hours.',
               ),
             ),
           );
@@ -301,17 +310,19 @@ class _SharingSettingsState extends ConsumerState<SharingSettings> {
               : (value) async {
                   if (value == null) return;
                   final messenger = ScaffoldMessenger.of(context);
-                  await _save(
+                  final ok = await _save(
                     (uid) => ref
                         .read(presenceServiceProvider)
                         .setAvailability(uid, value),
                   );
-                  messenger.showSnackBar(
-                    SnackBar(
-                      backgroundColor: Colors.green.shade800,
-                      content: Text('Status updated: ${options[value] ?? value}'),
-                    ),
-                  );
+                  if (ok && mounted) {
+                    messenger.showSnackBar(
+                      SnackBar(
+                        backgroundColor: Colors.green.shade800,
+                        content: Text('Status updated: ${options[value] ?? value}'),
+                      ),
+                    );
+                  }
                 },
         ),
         SwitchListTile(

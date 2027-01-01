@@ -17,7 +17,8 @@ class FacultyDashboard extends ConsumerStatefulWidget {
   ConsumerState<FacultyDashboard> createState() => _FacultyDashboardState();
 }
 
-class _FacultyDashboardState extends ConsumerState<FacultyDashboard> {
+class _FacultyDashboardState extends ConsumerState<FacultyDashboard>
+    with WidgetsBindingObserver {
   int _tab = 0;
   FacultyLocationUpdater? _updater;
   ProviderSubscription<AsyncValue<User?>>? _authSub;
@@ -26,11 +27,23 @@ class _FacultyDashboardState extends ConsumerState<FacultyDashboard> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     // Listen from initState so a UID that arrives before the first build is
     // not missed. The immediate callback also covers an already-signed-in user.
     _authSub = ref.listenManual(authStateProvider, (_, next) {
       if (next.value?.uid != null) _startUpdater();
     }, fireImmediately: true);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _updater?.resume();
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.detached) {
+      _updater?.pause();
+    }
   }
 
   Future<void> _startUpdater() async {
@@ -57,6 +70,7 @@ class _FacultyDashboardState extends ConsumerState<FacultyDashboard> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _authSub?.close();
     _updater?.dispose();
     super.dispose();

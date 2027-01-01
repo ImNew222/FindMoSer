@@ -11,7 +11,7 @@ How FindMoSer binds one student account to one Android phone, and how a lost or 
 
 ## Lost or replaced phone (device change flow)
 
-1. The student files a request inside the app (Profile → Account Access) with the new device ID and a 10–500 character reason, while still signed in on the lost/replacement phone. The request is visible in `device_change_requests/{uid}` with `status: 'pending'`.
+1. The student files a request inside the app by signing in on the replacement phone (Device approval required screen) with a 10–500 character reason. The request is visible in `device_change_requests/{uid}` with `status: 'pending'`.
 2. An admin opens the console (`../findmoser-admin`) → **Device Requests**:
    - The row shows current device → new device, the reason, and when it was filed.
    - Approve runs one atomic batch: `users/{uid}.deviceId = newDeviceId`, `device_bindings/{newDeviceId}` created, and the request closed `approved` with `decidedBy`, `decidedAt`, and `previousDeviceId` recorded. Firestore rules reject any partial version.

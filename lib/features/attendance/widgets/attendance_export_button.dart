@@ -109,10 +109,15 @@ class _AttendanceExportButtonState extends State<AttendanceExportButton> {
       fromDate: widget.fromDate,
       toDate: widget.toDate,
     );
+    final directory = await service.getStudentDirectoryForExport();
+    final correctionNotes = await service.getLatestCorrectionNotes(records);
     return service.buildAttendanceCsv(
       records: records,
       sessions: context.sessions,
       marks: context.marks,
+      studentNames: directory.names,
+      studentSchoolIds: directory.schoolIds,
+      correctionNotes: correctionNotes,
     );
   }
 

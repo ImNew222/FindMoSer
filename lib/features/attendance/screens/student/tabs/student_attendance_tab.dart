@@ -2,10 +2,14 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../../core/app_theme.dart';
+import '../../../../../core/campus_time.dart';
 import '../../../../../shared/providers/auth_provider.dart';
 import '../../../../../shared/services/sound_service.dart';
+import '../../../../../shared/widgets/glass_card.dart';
 import '../../../models/attendance_model.dart';
 import '../../../providers/attendance_provider.dart';
+import '../../../providers/campus_clock_provider.dart';
+import '../../../services/attendance_analytics.dart';
 import '../../../widgets/attendance_card.dart';
 import '../../../widgets/class_picker_sheet.dart';
 
@@ -50,6 +54,13 @@ class _StudentAttendanceTabState extends ConsumerState<StudentAttendanceTab> {
   @override
   Widget build(BuildContext context) {
     final attendance = ref.watch(studentAttendanceTodayProvider);
+    final marks = ref.watch(studentMarksProvider);
+    final history = ref.watch(studentAttendanceHistoryProvider);
+    final today = ref.watch(campusDateProvider);
+    final summary = AttendanceAnalytics.summarizeStudent(
+      records: history.valueOrNull ?? const [],
+      marks: marks.valueOrNull ?? const [],
+    );
     return ListView(
       padding: const EdgeInsets.all(20),
       children: [
@@ -70,6 +81,109 @@ class _StudentAttendanceTabState extends ConsumerState<StudentAttendanceTab> {
           icon: const Icon(Icons.bluetooth_searching),
           label: const Text('Check attendance'),
         ),
+        if (summary.total > 0) ...[
+          const SizedBox(height: 20),
+          GlassCard(
+            padding: const EdgeInsets.all(18),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        'Attendance overview',
+                        style: Theme.of(context).textTheme.titleMedium,
+                      ),
+                    ),
+                    Text(
+                      '${(summary.attendanceRate * 100).round()}%',
+                      style: const TextStyle(
+                        fontSize: 20,
+                        fontWeight: FontWeight.w800,
+                        color: AppTheme.primary,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [
+                    Chip(label: Text('${summary.present} present')),
+                    Chip(label: Text('${summary.late} late')),
+                    Chip(label: Text('${summary.excused} excused')),
+                    Chip(label: Text('${summary.absent} absent')),
+                  ],
+                ),
+                if (summary.bySubject.isNotEmpty) ...[
+                  const Divider(height: 24),
+                  ...summary.bySubject.map(
+                    (s) => Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  s.subject,
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                              if (s.needsAttention)
+                                Container(
+                                  margin: const EdgeInsets.only(right: 8),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 2,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: AppTheme.error.withValues(
+                                      alpha: 0.12,
+                                    ),
+                                    borderRadius: BorderRadius.circular(10),
+                                  ),
+                                  child: const Text(
+                                    'Needs attention',
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w600,
+                                      color: AppTheme.error,
+                                    ),
+                                  ),
+                                ),
+                              Text(
+                                '${(s.attendanceRate * 100).round()}%',
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                  color: AppTheme.primary,
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            '${s.present} present • ${s.late} late • '
+                            '${s.excused} excused • ${s.absent} absent',
+                            style: const TextStyle(
+                              fontSize: 12,
+                              color: AppTheme.textSecondary,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ],
         const SizedBox(height: 24),
         attendance.when(
           loading: () => const Center(child: CircularProgressIndicator()),
@@ -140,6 +254,98 @@ class _StudentAttendanceTabState extends ConsumerState<StudentAttendanceTab> {
                     ),
                   ),
                 ...sorted.map((r) => AttendanceCard(record: r)),
+              ],
+            );
+          },
+        ),
+        marks.when(
+          loading: () => const SizedBox.shrink(),
+          error: (_, __) => const SizedBox.shrink(),
+          data: (items) {
+            if (items.isEmpty) return const SizedBox.shrink();
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const SizedBox(height: 28),
+                Text(
+                  'Faculty marks',
+                  style: Theme.of(context).textTheme.titleLarge,
+                ),
+                const SizedBox(height: 8),
+                const Text(
+                  'Recorded directly by your instructor after a session closed.',
+                  style: TextStyle(color: AppTheme.textSecondary),
+                ),
+                const SizedBox(height: 12),
+                ...items.map((mark) {
+                  final color = mark.status == 'absent'
+                      ? AppTheme.error
+                      : mark.status == 'excused'
+                      ? AppTheme.primary
+                      : AppTheme.warning;
+                  return Padding(
+                    padding: const EdgeInsets.only(bottom: 12),
+                    child: GlassCard(
+                      padding: const EdgeInsets.all(16),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  mark.subject,
+                                  style: Theme.of(context).textTheme.titleMedium,
+                                ),
+                              ),
+                              Text(
+                                mark.status.toUpperCase(),
+                                style: TextStyle(
+                                  color: color,
+                                  fontWeight: FontWeight.w700,
+                                  fontSize: 12,
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 6),
+                          Text(mark.reason),
+                          const SizedBox(height: 4),
+                          Text(
+                            '${CampusTime.dateKey(mark.markedAt)} • ${CampusTime.clock12(mark.markedAt)} (Cebu)',
+                            style: const TextStyle(
+                              fontSize: 12,
+                              color: AppTheme.textSecondary,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                }),
+              ],
+            );
+          },
+        ),
+        history.when(
+          loading: () => const SizedBox.shrink(),
+          error: (_, __) => const SizedBox.shrink(),
+          data: (items) {
+            final past = items
+                .where((r) => r.date.compareTo(today) < 0)
+                .take(30)
+                .toList();
+            if (past.isEmpty) return const SizedBox.shrink();
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const SizedBox(height: 28),
+                Text(
+                  'Recent history',
+                  style: Theme.of(context).textTheme.titleLarge,
+                ),
+                const SizedBox(height: 12),
+                ...past.map((r) => AttendanceCard(record: r)),
               ],
             );
           },

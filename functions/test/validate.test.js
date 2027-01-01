@@ -94,14 +94,35 @@ test('scan time at the exact window edges is half-open', () => {
   rejects(withInput({ localTimestampMs: closesAt }), 'failed-precondition');
 });
 
-test('proximity evidence limits match the app and old rules', () => {
-  for (const patch of [{ rssi: -71 }, { rssi: 3 }, { dwellSeconds: 14 }, { dwellSeconds: 121 }]) {
+test('proximity evidence limits match the app and default unrestricted RSSI', () => {
+  // Default threshold is unrestricted (-127 dBm) so dips do not fail testing.
+  assert.equal(validateSubmission(withInput({ rssi: -85 })).record.rssi, -85);
+  for (const patch of [{ rssi: -128 }, { rssi: 3 }, { dwellSeconds: 14 }, { dwellSeconds: 121 }]) {
     rejects(withInput(patch), 'failed-precondition');
   }
   for (const patch of [{ rssi: -60.5 }, { dwellSeconds: '15' }, { sessionId: 'a/b' }, { observations: 'x' }]) {
     rejects(withInput(patch), 'invalid-argument');
   }
   rejects(withInput({ observations: new Array(21).fill({ counter: COUNTER, tag: tagFor(COUNTER) }) }), 'invalid-argument');
+});
+
+test('optional calibrated per-room rssiThreshold is enforced when configured', () => {
+  const weak = withInput({ rssi: -71 });
+  rejects({ ...weak, rssiThreshold: -70 }, 'failed-precondition');
+  const edge = withInput({ rssi: -70 });
+  assert.equal(validateSubmission({ ...edge, rssiThreshold: -70 }).record.rssi, -70);
+});
+
+test('lateAfterAt automatically marks check-ins present or late based on beacon time', () => {
+  const beaconMs = COUNTER * STEP_SECONDS * 1000;
+  const before = withSession({ lateAfterAt: beaconMs + 1000 });
+  assert.equal(validateSubmission(before).record.attendanceStatus, 'present');
+
+  const atCutoff = withSession({ lateAfterAt: beaconMs });
+  assert.equal(validateSubmission(atCutoff).record.attendanceStatus, 'late');
+
+  const after = withSession({ lateAfterAt: beaconMs - 60000 });
+  assert.equal(validateSubmission(after).record.attendanceStatus, 'late');
 });
 
 test('user.displayName and session.roomId must be valid non-empty strings', () => {
@@ -111,4 +132,53 @@ test('user.displayName and session.roomId must be valid non-empty strings', () =
   for (const roomId of [undefined, null, '', '   ', 'Room/305', 305]) {
     rejects(withSession({ roomId }), 'failed-precondition');
   }
+});
+
+test('late join-code members can check in; non-members are still rejected', () => {
+  const p = withSession({ enrolledStudentIds: ['bob'], joinCode: 'ABC123' });
+  rejects({ ...p, isCodeMember: false }, 'permission-denied');
+  const result = validateSubmission({ ...p, isCodeMember: true });
+  assert.equal(result.recordId, 'session1_alice');
+});
+
+test('early-closed session enforces closedAt for scan time and beacon codes', () => {
+  const closedAt = NOW - 2 * 60000;
+  const beforeCloseMs = closedAt - 60000;
+  const beforeCounter = Math.floor(beforeCloseMs / 1000 / STEP_SECONDS);
+  const afterCloseMs = closedAt + 2 * 60000;
+  const afterCounter = Math.floor(afterCloseMs / 1000 / STEP_SECONDS);
+
+  const earlySession = {
+    status: 'closed',
+    closedAt,
+    openedAt: NOW - 10 * 60000,
+    closesAt: NOW + 10 * 60000,
+  };
+
+  // Scan made at/after closedAt is rejected even though closesAt is in the future.
+  const lateScan = withSession(earlySession);
+  lateScan.input = { ...lateScan.input, localTimestampMs: closedAt };
+  rejects(lateScan, 'failed-precondition');
+
+  // Beacon code only valid after closedAt + clock slack is rejected.
+  const lateCode = withSession(earlySession);
+  lateCode.input = {
+    ...lateCode.input,
+    localTimestampMs: beforeCloseMs,
+    observations: [{ counter: afterCounter, tag: tagFor(afterCounter) }],
+  };
+  rejects(lateCode, 'permission-denied');
+
+  // Offline sync of a scan taken before closedAt still succeeds.
+  const validOffline = withSession(earlySession);
+  validOffline.input = {
+    ...validOffline.input,
+    localTimestampMs: beforeCloseMs,
+    observations: [{ counter: beforeCounter, tag: tagFor(beforeCounter) }],
+  };
+  assert.equal(validateSubmission(validOffline).record.beaconCounter, beforeCounter);
+});
+
+test('submission is rejected when faculty already recorded a mark', () => {
+  rejects(base({ hasFacultyMark: true }), 'failed-precondition');
 });

@@ -5,9 +5,11 @@ import 'package:flutter_animate/flutter_animate.dart';
 import '../../../../../core/app_theme.dart';
 import '../../../../../shared/providers/auth_provider.dart';
 import '../../../../../shared/services/sound_service.dart';
+import '../../../models/attendance_model.dart';
 import '../../../providers/attendance_provider.dart';
 import '../../../providers/attendance_sessions_provider.dart';
 import '../../../providers/campus_clock_provider.dart';
+import '../attendance_scan_screen.dart';
 import '../../../widgets/attendance_card.dart';
 import '../../../widgets/attendance_session_card.dart';
 import '../../../widgets/class_picker_sheet.dart';
@@ -22,6 +24,19 @@ class StudentHomeTab extends ConsumerWidget {
     final sessions = ref.watch(studentSessionsProvider);
     final now = ref.watch(campusClockProvider).value ?? DateTime.now();
     final receipts = ref.watch(studentAttendanceTodayProvider);
+    final receiptList = receipts.valueOrNull ?? const <AttendanceRecord>[];
+    final bySession = <String, AttendanceRecord>{
+      for (final r in receiptList)
+        if (r.sessionId.isNotEmpty) r.sessionId: r,
+    };
+    final activeSessions = (sessions.valueOrNull ?? const [])
+        .where((s) => isSessionOpenAt(s, now))
+        .toList()
+      ..sort((a, b) => a.closesAt.compareTo(b.closesAt));
+    final hasUncheckedActive = activeSessions.any((s) {
+      final r = bySession[s.id];
+      return r == null || (!r.isSynced && r.syncStatus != SyncStatus.pending);
+    });
     return ListView(
       padding: const EdgeInsets.all(20),
       children: [
@@ -58,12 +73,15 @@ class StudentHomeTab extends ConsumerWidget {
               Wrap(
                 spacing: 10,
                 runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
                   FilledButton.icon(
-                    onPressed: () {
-                      unawaited(SoundService.instance.playTap());
-                      showClassPickerSheet(context);
-                    },
+                    onPressed: hasUncheckedActive
+                        ? () {
+                            unawaited(SoundService.instance.playTap());
+                            showClassPickerSheet(context);
+                          }
+                        : null,
                     icon: const Icon(Icons.bluetooth_searching),
                     label: const Text('Check attendance'),
                   ),
@@ -74,6 +92,25 @@ class StudentHomeTab extends ConsumerWidget {
                     },
                     icon: const Icon(Icons.vpn_key_outlined),
                     label: const Text('Join a class'),
+                  ),
+                  TextButton.icon(
+                    onPressed: () {
+                      unawaited(SoundService.instance.playTap());
+                      Navigator.push(
+                        context,
+                        MaterialPageRoute<void>(
+                          builder: (_) => const AttendanceScanScreen(
+                            facultyId: '',
+                            classId: '',
+                            subject: 'Test beacon',
+                            facultyName:
+                                'Diagnostic only • attendance is not submitted',
+                          ),
+                        ),
+                      );
+                    },
+                    icon: const Icon(Icons.sensors, size: 18),
+                    label: const Text('Test beacon'),
                   ),
                 ],
               ),
@@ -98,16 +135,62 @@ class StudentHomeTab extends ConsumerWidget {
               );
             }
             return Column(
-              children: active
-                  .map(
-                    (s) => AttendanceSessionCard(
-                      session: s,
-                      actionLabel: 'Check attendance',
-                      onAction: () => openAttendanceSession(context, s),
-                      onCardTap: () => openAttendanceSession(context, s),
+              children: active.map((s) {
+                final receipt = bySession[s.id];
+                if (receipt != null && receipt.isSynced) {
+                  return AttendanceSessionCard(
+                    session: s,
+                    trailing: const Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.check_circle_outline,
+                          size: 18,
+                          color: AppTheme.success,
+                        ),
+                        SizedBox(width: 6),
+                        Text(
+                          'Checked in',
+                          style: TextStyle(
+                            color: AppTheme.success,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
                     ),
-                  )
-                  .toList(),
+                  );
+                }
+                if (receipt != null &&
+                    receipt.syncStatus == SyncStatus.pending) {
+                  return AttendanceSessionCard(
+                    session: s,
+                    trailing: const Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.cloud_upload_outlined,
+                          size: 18,
+                          color: AppTheme.warning,
+                        ),
+                        SizedBox(width: 6),
+                        Text(
+                          'Pending upload',
+                          style: TextStyle(
+                            color: AppTheme.warning,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    ),
+                  );
+                }
+                return AttendanceSessionCard(
+                  session: s,
+                  actionLabel: 'Check attendance',
+                  onAction: () => openAttendanceSession(context, s),
+                  onCardTap: () => openAttendanceSession(context, s),
+                );
+              }).toList(),
             );
           },
         ),

@@ -5,12 +5,14 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import 'package:permission_handler/permission_handler.dart';
 import '../../../core/app_constants.dart';
+import '../models/attendance_mark_model.dart';
 import '../models/attendance_model.dart';
 import '../models/beacon_code.dart';
 import '../services/attendance_service.dart';
 import '../services/attendance_dwell_tracker.dart';
 import '../../auth/services/device_id_service.dart';
 import '../../../shared/providers/auth_provider.dart';
+import 'campus_clock_provider.dart';
 
 // ─── Service Providers ───
 
@@ -24,12 +26,42 @@ final studentAttendanceTodayProvider = StreamProvider<List<AttendanceRecord>>((
   ref,
 ) {
   final authState = ref.watch(authStateProvider);
+  final date = ref.watch(campusDateProvider);
   final service = ref.read(attendanceServiceProvider);
 
   return authState.when(
     data: (user) {
       if (user == null) return Stream.value([]);
-      return service.streamStudentAttendanceToday(user.uid);
+      return service.streamStudentAttendanceToday(user.uid, date: date);
+    },
+    loading: () => Stream.value([]),
+    error: (_, __) => Stream.value([]),
+  );
+});
+
+final studentAttendanceHistoryProvider =
+    StreamProvider<List<AttendanceRecord>>((ref) {
+      final authState = ref.watch(authStateProvider);
+      final service = ref.read(attendanceServiceProvider);
+
+      return authState.when(
+        data: (user) {
+          if (user == null) return Stream.value([]);
+          return service.streamStudentAttendanceHistory(user.uid);
+        },
+        loading: () => Stream.value([]),
+        error: (_, __) => Stream.value([]),
+      );
+    });
+
+final studentMarksProvider = StreamProvider<List<AttendanceMark>>((ref) {
+  final authState = ref.watch(authStateProvider);
+  final service = ref.read(attendanceServiceProvider);
+
+  return authState.when(
+    data: (user) {
+      if (user == null) return Stream.value([]);
+      return service.streamStudentMarks(user.uid);
     },
     loading: () => Stream.value([]),
     error: (_, __) => Stream.value([]),
@@ -42,12 +74,16 @@ final facultyAttendanceTodayProvider = StreamProvider<List<AttendanceRecord>>((
   ref,
 ) {
   final authState = ref.watch(authStateProvider);
+  final date = ref.watch(campusDateProvider);
   final service = ref.read(attendanceServiceProvider);
 
   return authState.when(
     data: (user) {
       if (user == null) return Stream.value([]);
-      return service.streamClassAttendanceToday(facultyId: user.uid);
+      return service.streamClassAttendanceToday(
+        facultyId: user.uid,
+        date: date,
+      );
     },
     loading: () => Stream.value([]),
     error: (_, __) => Stream.value([]),
@@ -72,11 +108,20 @@ class AttendanceScanState {
   final String? beaconName;
   final String? roomId;
   final int? rssi;
+  final int? minRssi;
+  final int? medianRssi;
+  final int? maxRssi;
+  final int sampleCount;
+  final int rssiThreshold;
+  final DateTime? lateAfterAt;
+  final bool recordedAsLate;
   final int dwellProgress;
   final int dwellRequired;
   final String? errorMessage;
   final String? recordId;
   final bool diagnosticOnly;
+  final bool beaconCodeDetected;
+  final int? beaconCounter;
   final String? subject;
   final String? sessionDate;
   final DateTime? submittedAt;
@@ -86,11 +131,20 @@ class AttendanceScanState {
     this.beaconName,
     this.roomId,
     this.rssi,
+    this.minRssi,
+    this.medianRssi,
+    this.maxRssi,
+    this.sampleCount = 0,
+    this.rssiThreshold = AppConstants.attendanceRssiThreshold,
+    this.lateAfterAt,
+    this.recordedAsLate = false,
     this.dwellProgress = 0,
     this.dwellRequired = AppConstants.attendanceDwellSeconds,
     this.errorMessage,
     this.recordId,
     this.diagnosticOnly = false,
+    this.beaconCodeDetected = false,
+    this.beaconCounter,
     this.subject,
     this.sessionDate,
     this.submittedAt,
@@ -113,20 +167,38 @@ class AttendanceScanState {
     String? beaconName,
     String? roomId,
     int? rssi,
+    int? minRssi,
+    int? medianRssi,
+    int? maxRssi,
+    int? sampleCount,
+    int? rssiThreshold,
+    DateTime? lateAfterAt,
+    bool? recordedAsLate,
     int? dwellProgress,
     String? errorMessage,
     String? recordId,
+    bool? beaconCodeDetected,
+    int? beaconCounter,
     DateTime? submittedAt,
   }) => AttendanceScanState(
     phase: phase ?? this.phase,
     beaconName: beaconName ?? this.beaconName,
     roomId: roomId ?? this.roomId,
     rssi: rssi ?? this.rssi,
+    minRssi: minRssi ?? this.minRssi,
+    medianRssi: medianRssi ?? this.medianRssi,
+    maxRssi: maxRssi ?? this.maxRssi,
+    sampleCount: sampleCount ?? this.sampleCount,
+    rssiThreshold: rssiThreshold ?? this.rssiThreshold,
+    lateAfterAt: lateAfterAt ?? this.lateAfterAt,
+    recordedAsLate: recordedAsLate ?? this.recordedAsLate,
     dwellProgress: dwellProgress ?? this.dwellProgress,
     dwellRequired: dwellRequired,
     errorMessage: errorMessage,
     recordId: recordId ?? this.recordId,
     diagnosticOnly: diagnosticOnly,
+    beaconCodeDetected: beaconCodeDetected ?? this.beaconCodeDetected,
+    beaconCounter: beaconCounter ?? this.beaconCounter,
     subject: subject,
     sessionDate: sessionDate,
     submittedAt: submittedAt ?? this.submittedAt,
@@ -161,6 +233,7 @@ class AttendanceScanNotifier extends StateNotifier<AttendanceScanState> {
   String? _studentId;
   String? _studentName;
   DateTime? _closesAt;
+  DateTime? _lateAfterAt;
 
   AttendanceScanNotifier(this._attendanceService, this._ref)
     : super(const AttendanceScanState());
@@ -169,14 +242,7 @@ class AttendanceScanNotifier extends StateNotifier<AttendanceScanState> {
 
   static bool roomMatches(String? expected, String actual) {
     if (expected == null || expected.trim().isEmpty) return true;
-    return _canonical(expected) == _canonical(actual);
-  }
-
-  static String _canonical(String r) {
-    final clean = r.trim().replaceAll(' ', '').toLowerCase();
-    final match = RegExp(r'^(computerlab|cl)([1-5])$').firstMatch(clean);
-    if (match != null) return 'cl${match.group(2)}';
-    return clean;
+    return expected.trim() == actual.trim();
   }
 
   Future<void> startScan({
@@ -198,6 +264,7 @@ class AttendanceScanNotifier extends StateNotifier<AttendanceScanState> {
     _classId = classId;
     _subject = subject;
     _closesAt = null;
+    _lateAfterAt = null;
     state = AttendanceScanState(
       phase: AttendanceScanPhase.scanning,
       diagnosticOnly: sessionId == null,
@@ -233,19 +300,29 @@ class AttendanceScanNotifier extends StateNotifier<AttendanceScanState> {
         _classId = session.classId;
         _subject = session.subject;
         _closesAt = session.closesAt;
+        _lateAfterAt = session.lateAfterAt;
         expectedRoom = session.roomId;
+        final sessionRssiThreshold = _attendanceService.rssiThresholdForSession(
+          sessionId,
+          _studentId!,
+        );
         state = AttendanceScanState(
           phase: AttendanceScanPhase.scanning,
           subject: session.subject,
           roomId: session.roomId,
           sessionDate: session.date,
+          rssiThreshold: sessionRssiThreshold,
+          lateAfterAt: session.lateAfterAt,
         );
       }
+      final rssiThreshold = sessionId == null
+          ? AppConstants.attendanceRssiThreshold
+          : _attendanceService.rssiThresholdForSession(sessionId, _studentId!);
       _tracker = AttendanceDwellTracker(
         requiredDwell: const Duration(
           seconds: AppConstants.attendanceDwellSeconds,
         ),
-        rssiThreshold: AppConstants.attendanceRssiThreshold,
+        rssiThreshold: rssiThreshold,
         expectedRoom: expectedRoom,
       );
       await _performScan(generation);
@@ -416,6 +493,10 @@ class AttendanceScanNotifier extends StateNotifier<AttendanceScanState> {
           beaconName: nameOf(reading),
           roomId: tracker.roomId,
           rssi: tracker.rssi,
+          minRssi: tracker.minRssi,
+          medianRssi: tracker.medianRssi,
+          maxRssi: tracker.maxRssi,
+          sampleCount: tracker.sampleCount,
           dwellProgress: tracker.verifiedDuration.inSeconds.clamp(
             0,
             AppConstants.attendanceDwellSeconds,
@@ -453,7 +534,7 @@ class AttendanceScanNotifier extends StateNotifier<AttendanceScanState> {
         const hint =
             'No FindMoSer beacon is reaching this phone yet. Check: Bluetooth on, '
             'Location on, screen on, and stand inside the room. Verify the beacon '
-            'is powered (its display shows the radar and TX counter rising).';
+            'is powered (its display shows the radar and CODE status, not NOCLK).';
         if (_lastHint != hint && _lastBeaconAt == null) {
           _lastHint = hint;
           _showSearching(hint);
@@ -495,13 +576,28 @@ class AttendanceScanNotifier extends StateNotifier<AttendanceScanState> {
     // Latch before stopping BLE so another advertisement cannot submit twice.
     _bleActive = false;
     final evidence = state;
+    final tracker = _tracker;
+    final medianRssi = tracker?.medianRssi ?? evidence.rssi;
+    final minRssi = tracker?.minRssi ?? evidence.minRssi;
+    final maxRssi = tracker?.maxRssi ?? evidence.maxRssi;
+    final sampleCount = tracker?.sampleCount ?? evidence.sampleCount;
     _queueStopBle();
     if (_sessionId == null) {
-      state = state.copyWith(phase: AttendanceScanPhase.diagnostic);
+      final codes = _codes.codes;
+      state = state.copyWith(
+        phase: AttendanceScanPhase.diagnostic,
+        rssi: medianRssi,
+        minRssi: minRssi,
+        medianRssi: medianRssi,
+        maxRssi: maxRssi,
+        sampleCount: sampleCount,
+        beaconCodeDetected: codes.isNotEmpty,
+        beaconCounter: codes.isNotEmpty ? codes.last.counter : null,
+      );
       return;
     }
     final codes = _codes.codes;
-    if (codes.isEmpty) {
+    if (AppConstants.useCloudFunctionSubmission && codes.isEmpty) {
       // Old firmware, or a beacon that has not set its clock from Wi-Fi yet.
       _fail(
         'The classroom beacon is not sending a verification code. Its screen '
@@ -539,14 +635,20 @@ class AttendanceScanNotifier extends StateNotifier<AttendanceScanState> {
         beaconId: evidence.beaconName!,
         roomId: evidence.roomId!,
         zoneName: evidence.roomId!,
-        rssi: evidence.rssi!,
+        rssi: medianRssi!,
         dwellSeconds: evidence.dwellProgress,
         deviceId: _deviceId!,
         beaconCodes: codes,
       );
       if (!_current(generation)) return;
       _pendingTimer?.cancel();
-      state = state.copyWith(phase: AttendanceScanPhase.success, recordId: id);
+      final recordedAsLate =
+          _lateAfterAt != null && !DateTime.now().isBefore(_lateAfterAt!);
+      state = state.copyWith(
+        phase: AttendanceScanPhase.success,
+        recordId: id,
+        recordedAsLate: recordedAsLate,
+      );
     } on AttendancePendingException {
       if (!_current(generation)) return;
       _pendingTimer?.cancel();

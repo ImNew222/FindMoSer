@@ -12,17 +12,16 @@ import '../../faculty/screens/faculty_dashboard.dart';
 import '../../attendance/screens/student/student_dashboard.dart';
 import 'restricted_account_screen.dart';
 
-/// Every cold start revalidates the account using server data. Cached data
-/// cannot unlock a session: the server read and device-binding check are the
-/// anti-spoofing boundary. Beacon detection and receipt submission keep
-/// working offline once the session is unlocked; pending receipts queue on
-/// this phone and revalidate against Firestore rules on sync.
+/// Every cold start revalidates the account using server data. On a transient
+/// [SessionUnavailableException] (offline/timeout), a previously verified
+/// `cached_access_$uid` value may temporarily unlock the dashboard while
+/// background re-verification retries; Firestore rules and Cloud Functions
+/// remain the authority for all writes and attendance submissions.
 ///
 /// Once a session is unlocked in this app run, a transient connectivity
-/// failure on re-verification never discards the unlocked dashboard. The
-/// screen keeps the last proven access, retries silently, and only falls
-/// back to the gate for definitive failures (missing profile, deactivated
-/// account, device mismatch). Firestore rules remain the authority.
+/// failure on re-verification never discards the unlocked dashboard. A
+/// definitive failure (missing profile, deactivated account, device mismatch,
+/// permission error) clears `_access` and immediately returns to the gate.
 class AccountAccessScreen extends ConsumerStatefulWidget {
   const AccountAccessScreen({super.key});
   @override
@@ -80,7 +79,17 @@ class _AccountAccessScreenState extends ConsumerState<AccountAccessScreen>
       }
       _retryTimer?.cancel();
     } catch (error) {
-      if (error is SessionUnavailableException && _access == null) {
+      if (error is! SessionUnavailableException) {
+        _retryTimer?.cancel();
+        if (mounted) {
+          setState(() {
+            _access = null;
+            _error = error;
+          });
+        }
+        return;
+      }
+      if (_access == null) {
         final uid = ref.read(authServiceProvider).currentUser?.uid;
         if (uid != null) {
           try {

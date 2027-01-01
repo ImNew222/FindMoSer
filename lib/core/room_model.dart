@@ -9,6 +9,7 @@ class Room {
   final String beaconId; // Maps to physical beacon, e.g., "FindMoSer_AC-205"
   final double? latitude;
   final double? longitude;
+  final int? rssiThreshold;
 
   const Room({
     required this.id,
@@ -18,6 +19,7 @@ class Room {
     required this.beaconId,
     this.latitude,
     this.longitude,
+    this.rssiThreshold,
   });
 
   factory Room.fromFirestore(DocumentSnapshot doc) {
@@ -35,6 +37,7 @@ class Room {
       beaconId: data['beaconId'] as String? ?? '',
       latitude: (data['latitude'] as num?)?.toDouble(),
       longitude: (data['longitude'] as num?)?.toDouble(),
+      rssiThreshold: (data['rssiThreshold'] as num?)?.toInt(),
     );
   }
 
@@ -45,5 +48,6 @@ class Room {
     'beaconId': beaconId,
     if (latitude != null) 'latitude': latitude,
     if (longitude != null) 'longitude': longitude,
+    if (rssiThreshold != null) 'rssiThreshold': rssiThreshold,
   };
 }

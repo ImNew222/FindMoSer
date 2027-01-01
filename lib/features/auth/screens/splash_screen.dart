@@ -88,8 +88,8 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
                     ),
                   )
                   .animate()
-                  .fadeIn(duration: 800.ms, curve: Curves.easeOut)
-                  .scaleXY(begin: 0.8, end: 1.0, duration: 800.ms),
+                  .fadeIn(duration: 450.ms, curve: Curves.easeOut)
+                  .scaleXY(begin: 0.85, end: 1.0, duration: 450.ms),
 
               const SizedBox(height: 40),
 
@@ -113,9 +113,9 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
                       ),
                     ),
                   )
-                  .animate(delay: 600.ms)
-                  .fadeIn(duration: 600.ms)
-                  .slideY(begin: 0.3, end: 0, duration: 600.ms),
+                  .animate(delay: 250.ms)
+                  .fadeIn(duration: 350.ms)
+                  .slideY(begin: 0.25, end: 0, duration: 350.ms),
 
               const SizedBox(height: 14),
 
@@ -129,9 +129,9 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
                       letterSpacing: 0.5,
                     ),
                   )
-                  .animate(delay: 1000.ms)
-                  .fadeIn(duration: 500.ms)
-                  .slideY(begin: 0.3, end: 0, duration: 500.ms),
+                  .animate(delay: 450.ms)
+                  .fadeIn(duration: 300.ms)
+                  .slideY(begin: 0.25, end: 0, duration: 300.ms),
 
               const Spacer(flex: 3),
 
@@ -143,7 +143,7 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
                   fontWeight: FontWeight.w400,
                   color: AppTheme.textHint,
                 ),
-              ).animate(delay: 1200.ms).fadeIn(duration: 400.ms),
+              ).animate(delay: 600.ms).fadeIn(duration: 300.ms),
 
               const SizedBox(height: 40),
             ],

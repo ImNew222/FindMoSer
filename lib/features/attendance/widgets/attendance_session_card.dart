@@ -65,6 +65,17 @@ class AttendanceSessionCard extends ConsumerWidget {
                 'Attendance ${cebuTime(session.openedAt)}–${cebuTime(session.closesAt)} (Cebu)',
                 style: const TextStyle(color: AppTheme.textSecondary),
               ),
+              if (session.lateAfterAt != null) ...[
+                const SizedBox(height: 4),
+                Text(
+                  'Late after ${cebuTime(session.lateAfterAt!)} (Cebu)',
+                  style: const TextStyle(
+                    fontSize: 12,
+                    color: AppTheme.warning,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
               if (trailing != null) ...[const SizedBox(height: 12), trailing!],
               if (actionLabel != null) ...[
                 const SizedBox(height: 14),

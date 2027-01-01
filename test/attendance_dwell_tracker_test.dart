@@ -4,7 +4,12 @@ import 'package:findmoser_app/features/attendance/services/attendance_dwell_trac
 void main() {
   final start = DateTime.utc(2026, 10, 7, 1);
   late AttendanceDwellTracker tracker;
-  setUp(() => tracker = AttendanceDwellTracker(expectedRoom: 'Room305'));
+  setUp(
+    () => tracker = AttendanceDwellTracker(
+      expectedRoom: 'Room305',
+      rssiThreshold: -70,
+    ),
+  );
 
   void reading(
     int seconds, {
@@ -149,5 +154,25 @@ void main() {
     tracker.reset();
     expect(tracker.roomId, isNull);
     expect(tracker.rssi, isNull);
+  });
+
+  test('default unrestricted RSSI does not reset dwell on weak readings and tracks stats', () {
+    tracker = AttendanceDwellTracker(expectedRoom: 'Room305');
+    final samples = [-85, -95, -72, -68, -80, -90, -75, -70, -82, -77, -71, -65, -88, -79, -74, -69];
+    for (var second = 0; second < samples.length; second++) {
+      reading(second, rssi: samples[second]);
+    }
+    expect(tracker.complete, isTrue);
+    expect(tracker.sampleCount, samples.length);
+    expect(tracker.minRssi, -95);
+    expect(tracker.maxRssi, -65);
+    final sorted = [...samples]..sort();
+    expect(tracker.medianRssi, sorted[sorted.length ~/ 2]);
+
+    tracker.reset();
+    expect(tracker.sampleCount, 0);
+    expect(tracker.minRssi, isNull);
+    expect(tracker.medianRssi, isNull);
+    expect(tracker.maxRssi, isNull);
   });
 }

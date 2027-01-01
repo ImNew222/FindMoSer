@@ -11,17 +11,29 @@ class AttendanceDwellTracker {
   String? _beaconKey;
   String? _roomId;
   int? _rssi;
+  final List<int> _rssiSamples = [];
 
   AttendanceDwellTracker({
     this.requiredDwell = const Duration(seconds: 15),
     this.maximumGap = const Duration(seconds: 3),
-    this.rssiThreshold = -70,
+    this.rssiThreshold = -127,
     this.expectedRoom,
   });
 
   String? get roomId => _roomId;
   String? get beaconKey => _beaconKey;
   int? get rssi => _rssi;
+  List<int> get rssiSamples => List.unmodifiable(_rssiSamples);
+  int get sampleCount => _rssiSamples.length;
+  int? get minRssi =>
+      _rssiSamples.isEmpty ? null : _rssiSamples.reduce((a, b) => a < b ? a : b);
+  int? get maxRssi =>
+      _rssiSamples.isEmpty ? null : _rssiSamples.reduce((a, b) => a > b ? a : b);
+  int? get medianRssi {
+    if (_rssiSamples.isEmpty) return null;
+    final sorted = [..._rssiSamples]..sort();
+    return sorted[sorted.length ~/ 2];
+  }
   bool get hasEvidence => _startedAt != null;
   Duration get verifiedDuration => _startedAt == null || _lastSeen == null
       ? Duration.zero
@@ -64,6 +76,7 @@ class AttendanceDwellTracker {
     _beaconKey = beaconKey;
     _roomId = roomId;
     _rssi = rssi;
+    _rssiSamples.add(rssi);
     return true;
   }
 
@@ -84,5 +97,6 @@ class AttendanceDwellTracker {
     _beaconKey = null;
     _roomId = null;
     _rssi = null;
+    _rssiSamples.clear();
   }
 }

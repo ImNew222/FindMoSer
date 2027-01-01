@@ -26,6 +26,7 @@ class _AttendanceRosterScreenState
   late Stream<List<AppUser>> _students;
   String _search = '';
   String? _markingId;
+  bool _bulkMarking = false;
   String? _error;
 
   @override
@@ -104,6 +105,52 @@ class _AttendanceRosterScreenState
     }
   }
 
+  Future<void> _markRemaining(
+    AttendanceSession session,
+    Map<String, String> remaining,
+  ) async {
+    if (_bulkMarking || remaining.isEmpty) return;
+    final mark = await showDialog<({String status, String reason})>(
+      context: context,
+      builder: (_) => _MarkDialog(
+        title: 'Mark ${remaining.length} remaining',
+        subtitle:
+            'This records the same audited mark for all ${remaining.length} '
+            'enrolled student(s) without a receipt or mark in this closed session.',
+      ),
+    );
+    if (mark == null || !mounted) return;
+    setState(() => _bulkMarking = true);
+    try {
+      final count = await ref
+          .read(sessionServiceProvider)
+          .markRemainingStudents(
+            session: session,
+            facultyId: session.facultyId,
+            studentsToMark: remaining,
+            status: mark.status,
+            reason: mark.reason,
+          );
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Marked $count student(s) as ${mark.status}.')),
+        );
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Bulk mark was not saved. Check your connection and retry.',
+            ),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _bulkMarking = false);
+    }
+  }
+
   /// Assembles the session CSV through the shared builder, merging live
   /// streamed receipts with the server copy so no enrolled student is silently
   /// left out of the file.
@@ -124,10 +171,16 @@ class _AttendanceRosterScreenState
       for (final r in records.where((r) => r.isSynced)) r.id: r,
       for (final r in serverRecords) r.id: r,
     };
+    final mergedList = merged.values.toList();
+    final directory = await service.getStudentDirectoryForExport();
+    final correctionNotes = await service.getLatestCorrectionNotes(mergedList);
     return service.buildAttendanceCsv(
-      records: merged.values.toList(),
+      records: mergedList,
       sessions: [session],
       marks: marks,
+      studentNames: directory.names,
+      studentSchoolIds: directory.schoolIds,
+      correctionNotes: correctionNotes,
     );
   }
 
@@ -231,6 +284,12 @@ class _AttendanceRosterScreenState
                         byStudent[id]?.isSynced != true &&
                         !marksByStudent.containsKey(id))
                     .length;
+                final remainingMap = <String, String>{
+                  for (final id in ids)
+                    if (byStudent[id]?.isSynced != true &&
+                        !marksByStudent.containsKey(id))
+                      id: names[id] ?? byStudent[id]?.studentName ?? id,
+                };
                 final visible = ids
                     .where(
                       (id) =>
@@ -278,6 +337,28 @@ class _AttendanceRosterScreenState
                           ),
                       ],
                     ),
+                    if (!isOpen && remainingMap.isNotEmpty) ...[
+                      const SizedBox(height: 10),
+                      OutlinedButton.icon(
+                        onPressed: _bulkMarking
+                            ? null
+                            : () => _markRemaining(session, remainingMap),
+                        icon: _bulkMarking
+                            ? const SizedBox(
+                                width: 16,
+                                height: 16,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                ),
+                              )
+                            : const Icon(Icons.done_all_outlined),
+                        label: Text(
+                          _bulkMarking
+                              ? 'Saving marks…'
+                              : 'Mark ${remainingMap.length} remaining',
+                        ),
+                      ),
+                    ],
                     if (receipts.any((r) => r.cached))
                       const Padding(
                         padding: EdgeInsets.symmetric(vertical: 8),
@@ -488,7 +569,9 @@ class _CorrectionDialogState extends State<_CorrectionDialog> {
 }
 
 class _MarkDialog extends StatefulWidget {
-  const _MarkDialog();
+  final String? title;
+  final String? subtitle;
+  const _MarkDialog({this.title, this.subtitle});
   @override
   State<_MarkDialog> createState() => _MarkDialogState();
 }
@@ -505,15 +588,16 @@ class _MarkDialogState extends State<_MarkDialog> {
 
   @override
   Widget build(BuildContext context) => AlertDialog(
-    title: const Text('Record attendance'),
+    title: Text(widget.title ?? 'Record attendance'),
     content: SingleChildScrollView(
       child: Form(
         key: _form,
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const Text(
-              'The student has no attendance receipt for this closed session.',
+            Text(
+              widget.subtitle ??
+                  'The student has no attendance receipt for this closed session.',
             ),
             const SizedBox(height: 16),
             DropdownButtonFormField<String>(
@@ -552,12 +636,14 @@ class _MarkDialogState extends State<_MarkDialog> {
         child: const Text('Cancel'),
       ),
       FilledButton(
-        onPressed: _form.currentState?.validate() == true
-            ? () => Navigator.pop(
-                  context,
-                  (status: _status, reason: _reason.text.trim()),
-                )
-            : null,
+        onPressed: () {
+          if (_form.currentState!.validate()) {
+            Navigator.pop(
+              context,
+              (status: _status, reason: _reason.text.trim()),
+            );
+          }
+        },
         child: const Text('Save mark'),
       ),
     ],

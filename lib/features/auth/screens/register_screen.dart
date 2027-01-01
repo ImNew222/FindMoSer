@@ -252,14 +252,19 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
                               _neumorphicField(
                                 child: TextFormField(
                                   controller: _schoolIdController,
+                                  maxLength: 50,
                                   textInputAction: TextInputAction.next,
                                   decoration: _clearInputDecoration(
                                     hintText: 'School Student ID (e.g. 2023-00123)',
                                     prefixIcon: Icons.badge_outlined,
                                   ),
                                   validator: (value) {
-                                    if (value == null || value.trim().isEmpty) {
+                                    final trimmed = value?.trim() ?? '';
+                                    if (trimmed.isEmpty) {
                                       return 'Please enter your School Student ID';
+                                    }
+                                    if (trimmed.contains('/')) {
+                                      return 'School ID cannot contain "/".';
                                     }
                                     return null;
                                   },

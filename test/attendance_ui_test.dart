@@ -254,6 +254,10 @@ void main() {
           studentAttendanceTodayProvider.overrideWith(
             (ref) => Stream.value([receipt(status: SyncStatus.synced)]),
           ),
+          studentAttendanceHistoryProvider.overrideWith(
+            (ref) => Stream.value(const []),
+          ),
+          studentMarksProvider.overrideWith((ref) => Stream.value(const [])),
         ],
         child: RepaintBoundary(
           key: key,

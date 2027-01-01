@@ -21,9 +21,14 @@ class AttendancePendingException implements Exception {
 class _ValidatedSession {
   final AttendanceSession session;
   final String deviceId, studentName;
+  final int rssiThreshold;
   final DateTime checkedAt;
-  _ValidatedSession(this.session, this.deviceId, this.studentName)
-    : checkedAt = DateTime.now();
+  _ValidatedSession(
+    this.session,
+    this.deviceId,
+    this.studentName, {
+    this.rssiThreshold = AppConstants.attendanceRssiThreshold,
+  }) : checkedAt = DateTime.now();
 }
 
 /// Delivers one receipt to the server. Resolves only after the server has
@@ -52,6 +57,7 @@ class AttendanceService {
   final FirebaseFirestore _db;
   final AttendanceOutbox _outbox;
   final AttendanceSubmitter _submitter;
+  final bool _requireBeaconCode;
   final String? Function() _currentUid;
   final _validated = <String, _ValidatedSession>{};
   final _writes = <String, Future<String>>{};
@@ -62,11 +68,21 @@ class AttendanceService {
     AttendanceOutbox? outbox,
     String? Function()? currentUid,
     AttendanceSubmitter? submitter,
+    bool? requireBeaconCode,
   }) : _db = db ?? FirebaseFirestore.instance,
        _outbox = outbox ?? AttendanceOutbox(),
-       _submitter = submitter ?? submitViaCloudFunction,
+       _requireBeaconCode =
+           requireBeaconCode ?? AppConstants.useCloudFunctionSubmission,
        _currentUid =
-           currentUid ?? (() => FirebaseAuth.instance.currentUser?.uid);
+           currentUid ?? (() => FirebaseAuth.instance.currentUser?.uid),
+       _submitter =
+           submitter ??
+           (AppConstants.useCloudFunctionSubmission
+               ? submitViaCloudFunction
+               : (record) => (db ?? FirebaseFirestore.instance)
+                     .collection('attendance')
+                     .doc(record.id)
+                     .set(record.toFirestore()));
 
   static String recordId(String sessionId, String studentId) =>
       '${sessionId}_$studentId';
@@ -172,13 +188,31 @@ class AttendanceService {
         'Your attendance is already confirmed for this session.',
       );
     }
+    var roomRssiThreshold = AppConstants.attendanceRssiThreshold;
+    try {
+      final roomDoc = await _read(_db.collection('rooms').doc(session.roomId));
+      final rawThreshold = roomDoc?.data()?['rssiThreshold'];
+      if (rawThreshold is num) {
+        final parsed = rawThreshold.toInt();
+        if (parsed >= -127 && parsed <= -20) {
+          roomRssiThreshold = parsed;
+        }
+      }
+    } catch (_) {
+      // Optional per-room threshold; fall back to unrestricted default.
+    }
     _validated[recordId(sessionId, studentId)] = _ValidatedSession(
       session,
       deviceId,
       profile!['displayName'] as String,
+      rssiThreshold: roomRssiThreshold,
     );
     return session;
   }
+
+  int rssiThresholdForSession(String sessionId, String studentId) =>
+      _validated[recordId(sessionId, studentId)]?.rssiThreshold ??
+      AppConstants.attendanceRssiThreshold;
 
   Future<String> recordAttendance({
     required String sessionId,
@@ -196,7 +230,7 @@ class AttendanceService {
     List<BeaconCode> beaconCodes = const [],
   }) async {
     final id = recordId(sessionId, studentId);
-    if (beaconCodes.isEmpty) {
+    if (_requireBeaconCode && beaconCodes.isEmpty) {
       throw StateError(
         'No verified code was received from the classroom beacon. Check that '
         'its screen shows CODE (not NOCLK), then scan again.',
@@ -226,7 +260,7 @@ class AttendanceService {
         beaconId != '${AppConstants.blePrefix}${session.roomId}' ||
         facultyId != session.facultyId ||
         classId != session.classId ||
-        rssi < AppConstants.attendanceRssiThreshold ||
+        rssi < context.rssiThreshold ||
         rssi > 0 ||
         dwellSeconds < AppConstants.attendanceDwellSeconds ||
         dwellSeconds > 120) {
@@ -234,6 +268,8 @@ class AttendanceService {
         'The scan does not match the enrolled classroom or proximity requirement.',
       );
     }
+    final localNow = DateTime.now();
+    final attendanceStatus = session.isLateAt(localNow) ? 'late' : 'present';
     final record = AttendanceRecord(
       id: id,
       sessionId: sessionId,
@@ -248,8 +284,9 @@ class AttendanceService {
       rssi: rssi,
       dwellSeconds: dwellSeconds,
       deviceId: deviceId,
-      localTimestamp: DateTime.now(),
+      localTimestamp: localNow,
       date: session.date,
+      attendanceStatus: attendanceStatus,
       beaconCodes: beaconCodes,
     );
     await _outbox.put(record);
@@ -423,9 +460,10 @@ class AttendanceService {
       .map((doc) => doc.exists ? AttendanceRecord.fromFirestore(doc) : null);
 
   Stream<List<AttendanceRecord>> streamStudentAttendanceToday(
-    String studentId,
-  ) {
-    final date = CampusTime.dateKey(DateTime.now());
+    String studentId, {
+    String? date,
+  }) {
+    final effectiveDate = date ?? CampusTime.dateKey(DateTime.now());
     late StreamController<List<AttendanceRecord>> controller;
     StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? remoteSubscription;
     StreamSubscription<String>? localSubscription;
@@ -433,8 +471,16 @@ class AttendanceService {
     Future<void> emit() async {
       try {
         final local = await _outbox.read(studentId);
+        // Keep yesterday's pending/rejected receipts visible so the 24-hour
+        // sync grace window stays accessible after midnight.
         final records = {
-          for (final r in local.where((r) => r.date == date)) r.id: r,
+          for (final r in local.where(
+            (r) =>
+                r.date == effectiveDate ||
+                r.syncStatus == SyncStatus.pending ||
+                r.syncStatus == SyncStatus.failed,
+          ))
+            r.id: r,
         };
         for (final record in remote) {
           // Confirmed server evidence wins; failed local receipts survive rollback.
@@ -459,7 +505,7 @@ class AttendanceService {
         localSubscription = _outbox.changes
             .where((uid) => uid == studentId)
             .listen((_) => unawaited(emit()));
-        remoteSubscription = _query('studentId', studentId, date)
+        remoteSubscription = _query('studentId', studentId, effectiveDate)
             .snapshots(includeMetadataChanges: true)
             .listen((snapshot) {
               remote = snapshot.docs
@@ -480,6 +526,28 @@ class AttendanceService {
     );
     return controller.stream;
   }
+
+  Stream<List<AttendanceRecord>> streamStudentAttendanceHistory(
+    String studentId,
+  ) => _db
+      .collection('attendance')
+      .where('studentId', isEqualTo: studentId)
+      .snapshots(includeMetadataChanges: true)
+      .map(
+        (s) =>
+            s.docs.map(AttendanceRecord.fromFirestore).toList()
+              ..sort((a, b) => b.localTimestamp.compareTo(a.localTimestamp)),
+      );
+
+  Stream<List<AttendanceMark>> streamStudentMarks(String studentId) => _db
+      .collection('attendance_marks')
+      .where('studentId', isEqualTo: studentId)
+      .snapshots()
+      .map(
+        (s) =>
+            s.docs.map(AttendanceMark.fromFirestore).toList()
+              ..sort((a, b) => b.markedAt.compareTo(a.markedAt)),
+      );
 
   Future<bool> hasAttendanceToday({
     required String studentId,
@@ -507,7 +575,12 @@ class AttendanceService {
   }) => _get(_query('facultyId', facultyId, date));
   Stream<List<AttendanceRecord>> streamClassAttendanceToday({
     required String facultyId,
-  }) => _query('facultyId', facultyId, CampusTime.dateKey(DateTime.now()))
+    String? date,
+  }) => _query(
+    'facultyId',
+    facultyId,
+    date ?? CampusTime.dateKey(DateTime.now()),
+  )
       .snapshots(includeMetadataChanges: true)
       .map((s) => s.docs.map(AttendanceRecord.fromFirestore).toList());
 
@@ -592,6 +665,69 @@ class AttendanceService {
     return (sessions: sessions, marks: marks);
   }
 
+  /// Best-effort lookup of student display names and school IDs so CSV exports
+  /// fill absent (no receipt) rows cleanly.
+  Future<({Map<String, String> names, Map<String, String> schoolIds})>
+  getStudentDirectoryForExport() async {
+    final names = <String, String>{};
+    final schoolIds = <String, String>{};
+    try {
+      QuerySnapshot<Map<String, dynamic>> snapshot;
+      try {
+        snapshot = await _db
+            .collection('users')
+            .where('role', isEqualTo: 'student')
+            .get(_server)
+            .timeout(const Duration(seconds: 6));
+      } catch (error) {
+        if (!_transient(error)) rethrow;
+        snapshot = await _db
+            .collection('users')
+            .where('role', isEqualTo: 'student')
+            .get(_cache);
+      }
+      for (final doc in snapshot.docs) {
+        final data = doc.data();
+        final name = (data['displayName'] as String? ?? '').trim();
+        final sid = (data['schoolId'] as String? ?? '').trim();
+        if (name.isNotEmpty) names[doc.id] = name;
+        if (sid.isNotEmpty) schoolIds[doc.id] = sid;
+      }
+    } catch (_) {
+      // Export remains usable without directory enrichment.
+    }
+    return (names: names, schoolIds: schoolIds);
+  }
+
+  /// Fetches the latest correction audit reason for corrected receipts.
+  Future<Map<String, String>> getLatestCorrectionNotes(
+    List<AttendanceRecord> records,
+  ) async {
+    final notes = <String, String>{};
+    final corrected = records
+        .where((r) => (r.lastCorrectionId ?? '').isNotEmpty)
+        .toList();
+    if (corrected.isEmpty) return notes;
+    await Future.wait(
+      corrected.map((record) async {
+        try {
+          final snap = await _db
+              .collection('attendance')
+              .doc(record.id)
+              .collection('corrections')
+              .doc(record.lastCorrectionId!)
+              .get(_server)
+              .timeout(const Duration(seconds: 5));
+          final reason = (snap.data()?['reason'] as String? ?? '').trim();
+          if (reason.isNotEmpty) notes[record.id] = reason;
+        } catch (_) {
+          // Best-effort audit note lookup.
+        }
+      }),
+    );
+    return notes;
+  }
+
   /// The complete attendance picture for the exported scope: every receipt,
   /// every faculty mark, and an explicit 'absent (no receipt)' row for every
   /// enrolled student left without proof in each session. The Source column
@@ -601,6 +737,9 @@ class AttendanceService {
     required List<AttendanceRecord> records,
     required List<AttendanceSession> sessions,
     required List<AttendanceMark> marks,
+    Map<String, String> studentNames = const {},
+    Map<String, String> studentSchoolIds = const {},
+    Map<String, String> correctionNotes = const {},
   }) {
     final byId = <String, AttendanceRecord>{
       for (final r in records.where((r) => r.isSynced)) r.id: r,
@@ -612,6 +751,7 @@ class AttendanceService {
         'Session ID',
         'Student ID',
         'Student Name',
+        'School ID',
         'Subject',
         'Room',
         'Server time (Cebu)',
@@ -633,6 +773,7 @@ class AttendanceService {
           record.sessionId,
           record.studentId,
           record.studentName,
+          studentSchoolIds[record.studentId] ?? '',
           record.subject,
           record.roomId,
           CampusTime.clock12(record.serverTimestamp!),
@@ -641,7 +782,7 @@ class AttendanceService {
           record.rssi,
           record.dwellSeconds,
           record.attendanceStatus,
-          '',
+          correctionNotes[record.id] ?? '',
           'scan receipt',
         ],
       for (final mark in marks.toList()
@@ -657,7 +798,8 @@ class AttendanceService {
             session.date,
             mark.sessionId,
             mark.studentId,
-            mark.studentName ?? mark.studentId,
+            mark.studentName ?? studentNames[mark.studentId] ?? mark.studentId,
+            studentSchoolIds[mark.studentId] ?? '',
             session.subject,
             session.roomId,
             CampusTime.clock12(mark.markedAt),
@@ -679,7 +821,8 @@ class AttendanceService {
               session.date,
               session.id,
               id,
-              '',
+              studentNames[id] ?? '',
+              studentSchoolIds[id] ?? '',
               session.subject,
               session.roomId,
               '',

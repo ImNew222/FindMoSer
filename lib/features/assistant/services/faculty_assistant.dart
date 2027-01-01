@@ -173,6 +173,41 @@ class FacultyAssistant {
         );
       }
       if (selected.isEmpty && department.isNotEmpty) selected = department;
+      final roomMatch = RegExp(
+        r'^(?:who is in|whos in|anyone in|is anyone in)\s+(?:the\s+)?(.+)$',
+      ).firstMatch(q);
+      if (selected.isEmpty && roomMatch != null) {
+        final target = roomMatch.group(1)!.trim();
+        final compactTarget = target.replaceAll(' ', '');
+        final matchesInRoom = <String>[];
+        final time = now();
+        for (final f in directory) {
+          final loc = await repository.location(f.uid);
+          if (!LocationPolicy.canShare(f, loc, time) ||
+              !loc!.isWithinCampus ||
+              !LocationPolicy.isFresh(loc, time)) {
+            continue;
+          }
+          final zoneNorm = normalize(loc.publicZone);
+          final roomNorm = normalize(loc.currentRoom);
+          if (zoneNorm == target ||
+              roomNorm == target ||
+              zoneNorm.contains(target) ||
+              roomNorm.contains(target) ||
+              roomNorm.replaceAll(' ', '') == compactTarget ||
+              zoneNorm.replaceAll(' ', '') == compactTarget) {
+            matchesInRoom.add(
+              '- ${f.displayName} (${f.department}): ${loc.publicZone} (detected ${_age(loc, time)})',
+            );
+          }
+        }
+        return AssistantAnswer(
+          matchesInRoom.isEmpty
+              ? 'No shared faculty detections were found in "$target" in the last 5 minutes.'
+              : 'Recent shared detections in "$target":\n\n${matchesInRoom.join('\n')}\n\nDetection does not confirm consultation availability.',
+          verified: true,
+        );
+      }
       if (selected.isEmpty && globalQuery) {
         final summaries = <String>[];
         final time = now();

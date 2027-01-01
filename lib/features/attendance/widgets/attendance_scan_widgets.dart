@@ -232,7 +232,9 @@ class AttendanceScanStatusText extends StatelessWidget {
       ),
       AttendanceScanPhase.success => (
         'Attendance confirmed',
-        'The server accepted your attendance for $subject.',
+        scan.recordedAsLate
+            ? 'The server accepted your attendance for $subject (recorded as late).'
+            : 'The server accepted your attendance for $subject.',
       ),
       AttendanceScanPhase.pending => (
         'Pending confirmation',
@@ -241,7 +243,9 @@ class AttendanceScanStatusText extends StatelessWidget {
       ),
       AttendanceScanPhase.diagnostic => (
         'Beacon test complete',
-        'Continuous signal detected from ${scan.roomId ?? 'the beacon'}. No attendance was submitted.',
+        scan.beaconCodeDetected
+            ? 'Continuous signal detected from ${scan.roomId ?? 'the beacon'} with an active rotating verification code${scan.beaconCounter != null ? ' (counter #${scan.beaconCounter})' : ''}. No attendance was submitted.'
+            : 'Continuous signal detected from ${scan.roomId ?? 'the beacon'}, but no rotating verification code was seen (check that the beacon screen shows CODE, not NOCLK/SYNC). No attendance was submitted.',
       ),
       AttendanceScanPhase.failed => (
         'Scan failed',
@@ -279,6 +283,59 @@ class AttendanceScanStatusText extends StatelessWidget {
             scan.rssi != null) ...[
           const SizedBox(height: 12),
           AttendanceSignalBadge(rssi: scan.rssi!),
+        ],
+        if (scan.phase == AttendanceScanPhase.diagnostic &&
+            scan.sampleCount > 0 &&
+            scan.minRssi != null &&
+            scan.medianRssi != null &&
+            scan.maxRssi != null) ...[
+          const SizedBox(height: 12),
+          Container(
+            padding: const EdgeInsets.all(14),
+            decoration: AppTheme.neumorphicInsetDecoration(borderRadius: 12),
+            child: Column(
+              children: [
+                Text(
+                  'Room calibration readout',
+                  style: GoogleFonts.inter(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    color: AppTheme.textPrimary,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  'Samples: ${scan.sampleCount} • Min: ${scan.minRssi} dBm • '
+                  'Median: ${scan.medianRssi} dBm • Max: ${scan.maxRssi} dBm',
+                  textAlign: TextAlign.center,
+                  style: GoogleFonts.inter(
+                    fontSize: 12,
+                    color: AppTheme.textSecondary,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  'Suggested room threshold (from back row): '
+                  '${(scan.minRssi! - 5).clamp(-100, -40)} dBm',
+                  textAlign: TextAlign.center,
+                  style: GoogleFonts.inter(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: AppTheme.primary,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  'Default mode has no RSSI cutoff so dips don\'t reset scans.',
+                  textAlign: TextAlign.center,
+                  style: GoogleFonts.inter(
+                    fontSize: 11,
+                    color: AppTheme.textHint,
+                  ),
+                ),
+              ],
+            ),
+          ),
         ],
       ],
     );

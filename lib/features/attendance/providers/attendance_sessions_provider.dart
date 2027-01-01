@@ -4,18 +4,19 @@ import '../models/attendance_mark_model.dart';
 import '../models/attendance_model.dart';
 import '../models/attendance_session_model.dart';
 import '../services/attendance_session_service.dart';
-import '../../../core/campus_time.dart';
 import '../../../shared/providers/auth_provider.dart';
+import 'campus_clock_provider.dart';
 
 final sessionServiceProvider = Provider((ref) => AttendanceSessionService());
 
 final studentSessionsProvider = StreamProvider<List<AttendanceSession>>((ref) {
   final uid = ref.watch(authStateProvider).value?.uid;
+  final date = ref.watch(campusDateProvider);
   if (uid == null) return Stream.value([]);
   return FirebaseFirestore.instance
       .collection('attendance_sessions')
       .where('enrolledStudentIds', arrayContains: uid)
-      .where('date', isEqualTo: CampusTime.dateKey(DateTime.now()))
+      .where('date', isEqualTo: date)
       .snapshots()
       .map(
         (s) =>

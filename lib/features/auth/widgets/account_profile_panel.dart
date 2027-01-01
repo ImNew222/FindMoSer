@@ -8,6 +8,7 @@ import '../../../core/app_theme.dart';
 import '../../../shared/providers/auth_provider.dart';
 import '../../../shared/services/sound_service.dart';
 import '../../../shared/widgets/glass_card.dart';
+import '../../presence/providers/presence_provider.dart';
 
 /// Shared attendance account settings for both roles.
 class AccountProfilePanel extends ConsumerStatefulWidget {
@@ -41,6 +42,13 @@ class _AccountProfilePanelState extends ConsumerState<AccountProfilePanel> {
       await ref.read(firestoreServiceProvider).updateUserProfile(uid, {
         'displayName': value,
       });
+      if (widget.faculty) {
+        try {
+          await ref.read(presenceServiceProvider).sync(uid);
+        } catch (_) {
+          // Best-effort presence projection refresh.
+        }
+      }
       if (mounted) {
         ref.invalidate(currentUserProvider);
         ScaffoldMessenger.of(context).showSnackBar(

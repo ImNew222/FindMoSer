@@ -70,6 +70,16 @@ class _UnavailableFirestore extends Fake implements FirebaseFirestore {
   }
 }
 
+class _PermissionDeniedFirestore extends Fake implements FirebaseFirestore {
+  @override
+  CollectionReference<Map<String, dynamic>> collection(String collectionPath) {
+    throw FirebaseException(
+      plugin: 'cloud_firestore',
+      code: 'permission-denied',
+    );
+  }
+}
+
 void main() {
   const phone = '0123456789abcdef';
 
@@ -309,6 +319,28 @@ void main() {
       );
       expect(user?.uid, 'student-one');
       expect(auth.signOuts, 0);
+    },
+  );
+
+  test(
+    'permission-denied is not converted into SessionUnavailableException',
+    () async {
+      final auth = _Auth(_User('student-one'));
+      final service = AuthService(
+        auth: auth,
+        firestore: _PermissionDeniedFirestore(),
+        readDeviceId: () async => phone,
+      );
+      await expectLater(
+        service.verifyCurrentSession(),
+        throwsA(
+          isA<FirebaseException>().having(
+            (e) => e.code,
+            'code',
+            'permission-denied',
+          ),
+        ),
+      );
     },
   );
 }

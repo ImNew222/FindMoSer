@@ -22,6 +22,7 @@ service cloud.firestore {
         && text(request.resource.data.displayName, 100) && text(request.resource.data.department, 100)
         && request.resource.data.email == request.auth.token.email
         && request.resource.data.facultyApproved == false && request.resource.data.createdAt == request.time
+        && (!('schoolId' in request.resource.data) || text(request.resource.data.schoolId, 50))
         && ((request.resource.data.role == 'faculty' && !('deviceId' in request.resource.data))
           || (request.resource.data.role == 'student' && validDevice(request.resource.data.deviceId)
             && getAfter(/databases/$(database)/documents/device_bindings/$(request.resource.data.deviceId)).data.uid == uid));
@@ -65,6 +66,7 @@ service cloud.firestore {
         || (admin()
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['deviceId'])
           && validDevice(request.resource.data.deviceId)
+          && getAfter(/databases/$(database)/documents/device_bindings/$(request.resource.data.deviceId)).data.uid == uid
           && getAfter(/databases/$(database)/documents/device_change_requests/$(uid)).data.newDeviceId == request.resource.data.deviceId
           && getAfter(/databases/$(database)/documents/device_change_requests/$(uid)).data.status == 'approved'));
 
@@ -173,11 +175,13 @@ service cloud.firestore {
           && getAfter(/databases/$(database)/documents/users/$(request.resource.data.uid)).data.deviceId == deviceId
           && getAfter(/databases/$(database)/documents/device_change_requests/$(request.resource.data.uid)).data.newDeviceId == deviceId
           && getAfter(/databases/$(database)/documents/device_change_requests/$(request.resource.data.uid)).data.status == 'approved');
-      // Force-unbind removes the ownership row in the same commit that clears
-      // the student's profile pointer, freeing the phone for later binding.
+      // Force-unbind or device-change approval removes the old ownership row
+      // in the same commit that clears or reassigns the student's profile
+      // pointer, freeing the phone for later binding.
       allow delete: if admin()
         && resource.data.uid is string
-        && !('deviceId' in getAfter(/databases/$(database)/documents/users/$(resource.data.uid)).data);
+        && (!('deviceId' in getAfter(/databases/$(database)/documents/users/$(resource.data.uid)).data)
+          || getAfter(/databases/$(database)/documents/users/$(resource.data.uid)).data.deviceId != deviceId);
     }
     match /device_change_requests/{uid} {
       allow read: if (signedIn() && request.auth.uid == uid) || admin();
@@ -235,12 +239,13 @@ service cloud.firestore {
       function validSession() {
         let d = request.resource.data;
         let schedule = get(/databases/$(database)/documents/users/$(request.auth.uid)/class_schedule/$(d.classId)).data;
-        return d.keys().hasOnly(['facultyId','classId','subject','roomId','date','openedAt','closesAt','status','enrolledStudentIds','joinCode'])
+        return d.keys().hasOnly(['facultyId','classId','subject','roomId','date','openedAt','closesAt','status','enrolledStudentIds','joinCode','lateAfterAt'])
           && d.facultyId == request.auth.uid && d.classId != 'quick_scan'
           && d.subject == schedule.subject && d.roomId == schedule.roomName
           && d.enrolledStudentIds == schedule.studentIds && d.enrolledStudentIds is list
           && d.enrolledStudentIds.size() > 0 && d.enrolledStudentIds.size() <= 200
           && (!('joinCode' in d) || (d.joinCode is string && d.joinCode.matches('^[A-Z0-9]{6}$')))
+          && (!('lateAfterAt' in d) || (d.lateAfterAt is timestamp && d.lateAfterAt > request.time && d.lateAfterAt < d.closesAt))
           && d.status == 'open' && d.openedAt == request.time && d.date == campusDate()
           && d.closesAt is timestamp && d.closesAt > request.time && d.closesAt <= request.time + duration.value(4, 'h');
       }
@@ -256,13 +261,55 @@ service cloud.firestore {
         || memberOfSession()
         || admin());
       allow create: if faculty() && validSession();
-      allow update: if faculty() && resource.data.facultyId == request.auth.uid
+      allow update: if ((faculty() && resource.data.facultyId == request.auth.uid) || admin())
+        && resource.data.status == 'open'
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','closedAt'])
         && request.resource.data.status == 'closed' && request.resource.data.closedAt == request.time;
     }
 
     match /attendance/{recordId} {
       function canRead(d) { return signedIn() && (d.studentId == request.auth.uid || (faculty() && d.facultyId == request.auth.uid) || admin()); }
+      function validScan() {
+        let d = request.resource.data;
+        let session = get(/databases/$(database)/documents/attendance_sessions/$(d.sessionId)).data;
+        let enrolled = (request.auth.uid in session.enrolledStudentIds)
+          || (session.get('joinCode', '') != ''
+            && exists(/databases/$(database)/documents/class_codes/$(session.get('joinCode', ''))/members/$(request.auth.uid)));
+        let effectiveClose = (session.status == 'closed'
+            && 'closedAt' in session
+            && session.closedAt is timestamp
+            && session.closedAt < session.closesAt)
+          ? session.closedAt
+          : session.closesAt;
+        let roomPath = /databases/$(database)/documents/rooms/$(session.roomId);
+        let minRssi = exists(roomPath)
+            && ('rssiThreshold' in get(roomPath).data)
+            && get(roomPath).data.rssiThreshold is int
+          ? get(roomPath).data.rssiThreshold
+          : -127;
+        let expectedStatus = ('lateAfterAt' in session
+            && session.lateAfterAt is timestamp
+            && d.localTimestamp >= session.lateAfterAt)
+          ? 'late'
+          : 'present';
+        return d.keys().hasAll(['studentId','studentName','facultyId','classId','sessionId','subject','beaconId','roomId','zoneName','rssi','dwellSeconds','deviceId','localTimestamp','serverTimestamp','date','attendanceStatus'])
+          && d.keys().hasOnly(['studentId','studentName','facultyId','classId','sessionId','subject','beaconId','roomId','zoneName','rssi','dwellSeconds','deviceId','localTimestamp','serverTimestamp','date','attendanceStatus'])
+          && d.studentId == request.auth.uid && recordId == d.sessionId + '_' + request.auth.uid
+          && d.studentName == me().displayName && d.deviceId == me().deviceId
+          && get(/databases/$(database)/documents/device_bindings/$(d.deviceId)).data.uid == request.auth.uid
+          && !exists(/databases/$(database)/documents/attendance_marks/$(recordId))
+          && request.time >= session.openedAt
+          && request.time < effectiveClose + duration.value(24, 'h')
+          && enrolled
+          && d.facultyId == session.facultyId && d.classId == session.classId && d.subject == session.subject
+          && d.roomId == session.roomId && d.zoneName == session.roomId && d.beaconId == 'FindMoSer_' + session.roomId
+          && d.date == session.date && d.classId != 'quick_scan'
+          && d.serverTimestamp == request.time && d.localTimestamp is timestamp
+          && d.localTimestamp >= session.openedAt && d.localTimestamp < effectiveClose
+          && d.rssi is int && d.rssi >= minRssi && d.rssi <= 0
+          && d.dwellSeconds is int && d.dwellSeconds >= 15 && d.dwellSeconds <= 120
+          && d.attendanceStatus == expectedStatus;
+      }
       function validCorrection() {
         let d = request.resource.data;
         let auditPath = /databases/$(database)/documents/attendance/$(recordId)/corrections/$(d.lastCorrectionId);
@@ -275,11 +322,9 @@ service cloud.firestore {
       }
       allow get: if signedIn() && (!exists(/databases/$(database)/documents/attendance/$(recordId)) || canRead(resource.data));
       allow list: if canRead(resource.data);
-      // Receipts are created only by the submitAttendance Cloud Function
-      // (Admin SDK, bypasses rules). It re-checks device binding, enrollment,
-      // the session window, proximity evidence, deactivation, and the rotating
-      // beacon code, which rules cannot verify (no HMAC). See functions/.
-      allow create: if false;
+      // Spark plan: direct client receipt creation validated by validScan().
+      // Switch to `allow create: if false;` when upgrading to Blaze + submitAttendance.
+      allow create: if student() && me().get('deactivated', false) != true && validScan();
       allow update: if faculty() && resource.data.facultyId == request.auth.uid && validCorrection();
       match /corrections/{auditId} {
         function parent() { return get(/databases/$(database)/documents/attendance/$(recordId)).data; }
@@ -304,7 +349,30 @@ service cloud.firestore {
       allow read: if signedIn();
       allow write: if faculty() && request.auth.uid == facultyId;
     }
-    match /rooms/{roomId} { allow read: if signedIn(); }
+    match /rooms/{roomId} {
+      function validRoom() {
+        let d = request.resource.data;
+        return d.keys().hasOnly([
+            'id','roomName','label','building','floor','beaconId',
+            'latitude','longitude','rssiThreshold','updatedAt'
+          ])
+          && (!('id' in d) || text(d.id, 60))
+          && (!('roomName' in d) || text(d.roomName, 60))
+          && (!('label' in d) || text(d.label, 80))
+          && (!('building' in d) || (d.building is string && d.building.size() <= 100))
+          && (!('floor' in d) || (d.floor is int && d.floor >= 0 && d.floor <= 50)
+            || (d.floor is string && d.floor.size() <= 30))
+          && (!('beaconId' in d) || (d.beaconId is string && d.beaconId.size() <= 80))
+          && (!('latitude' in d) || d.latitude is number)
+          && (!('longitude' in d) || d.longitude is number)
+          && (!('rssiThreshold' in d)
+            || (d.rssiThreshold is int && d.rssiThreshold >= -127 && d.rssiThreshold <= -20))
+          && (!('updatedAt' in d) || d.updatedAt is timestamp);
+      }
+      allow read: if signedIn();
+      allow create, update: if admin() && roomId.size() > 0 && roomId.size() <= 60 && validRoom();
+      allow delete: if admin();
+    }
     // beacon_keys/{roomId} holds per-room beacon secrets. No client access;
     // only the Cloud Function (Admin SDK) reads it. Covered by the catch-all.
     // Old locator, prediction and notification collections are intentionally
