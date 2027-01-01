@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
+import '../services/sound_service.dart';
 
 /// Labeled, accessible navigation that keeps narrow screens usable.
 class AppNavigation extends StatelessWidget {
@@ -21,7 +23,12 @@ class AppNavigation extends StatelessWidget {
           children: [
             NavigationRail(
               selectedIndex: index,
-              onDestinationSelected: onChanged,
+              onDestinationSelected: (selected) {
+                if (selected != index) {
+                  unawaited(SoundService.instance.playTap());
+                }
+                onChanged(selected);
+              },
               labelType: NavigationRailLabelType.all,
               destinations: destinations
                   .map(
@@ -42,7 +49,12 @@ class AppNavigation extends StatelessWidget {
           Expanded(child: child),
           NavigationBar(
             selectedIndex: index,
-            onDestinationSelected: onChanged,
+            onDestinationSelected: (selected) {
+              if (selected != index) {
+                unawaited(SoundService.instance.playTap());
+              }
+              onChanged(selected);
+            },
             destinations: destinations
                 .map(
                   (d) => NavigationDestination(icon: Icon(d.$1), label: d.$2),

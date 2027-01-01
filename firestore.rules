@@ -263,29 +263,6 @@ service cloud.firestore {
 
     match /attendance/{recordId} {
       function canRead(d) { return signedIn() && (d.studentId == request.auth.uid || (faculty() && d.facultyId == request.auth.uid) || admin()); }
-      function validScan() {
-        let d = request.resource.data;
-        let session = get(/databases/$(database)/documents/attendance_sessions/$(d.sessionId)).data;
-        return d.keys().hasAll(['studentId','studentName','facultyId','classId','sessionId','subject','beaconId','roomId','zoneName','rssi','dwellSeconds','deviceId','localTimestamp','serverTimestamp','date','attendanceStatus'])
-          && d.keys().hasOnly(['studentId','studentName','facultyId','classId','sessionId','subject','beaconId','roomId','zoneName','rssi','dwellSeconds','deviceId','localTimestamp','serverTimestamp','date','attendanceStatus'])
-          && d.studentId == request.auth.uid && recordId == d.sessionId + '_' + request.auth.uid
-          && d.studentName == me().displayName && d.deviceId == me().deviceId
-          && get(/databases/$(database)/documents/device_bindings/$(d.deviceId)).data.uid == request.auth.uid
-          // Offline scans sync later: the evidence timestamp must fall inside
-          // the session window, and the upload may arrive up to 24h after the
-          // session closes. Current session status is irrelevant to that.
-          && request.time >= session.openedAt
-          && request.time < session.closesAt + duration.value(24, 'h')
-          && request.auth.uid in session.enrolledStudentIds
-          && d.facultyId == session.facultyId && d.classId == session.classId && d.subject == session.subject
-          && d.roomId == session.roomId && d.zoneName == session.roomId && d.beaconId == 'FindMoSer_' + session.roomId
-          && d.date == session.date && d.classId != 'quick_scan'
-          && d.serverTimestamp == request.time && d.localTimestamp is timestamp
-          && d.localTimestamp >= session.openedAt && d.localTimestamp < session.closesAt
-          && d.rssi is int && d.rssi >= -70 && d.rssi <= 0
-          && d.dwellSeconds is int && d.dwellSeconds >= 15 && d.dwellSeconds <= 120
-          && d.attendanceStatus == 'present';
-      }
       function validCorrection() {
         let d = request.resource.data;
         let auditPath = /databases/$(database)/documents/attendance/$(recordId)/corrections/$(d.lastCorrectionId);
@@ -298,10 +275,11 @@ service cloud.firestore {
       }
       allow get: if signedIn() && (!exists(/databases/$(database)/documents/attendance/$(recordId)) || canRead(resource.data));
       allow list: if canRead(resource.data);
-      // A deactivated student keeps their history but can no longer submit
-      // new evidence or file device-change requests while paused. The flag
-      // is optional, so absent must read as active.
-      allow create: if student() && me().get('deactivated', false) != true && validScan();
+      // Receipts are created only by the submitAttendance Cloud Function
+      // (Admin SDK, bypasses rules). It re-checks device binding, enrollment,
+      // the session window, proximity evidence, deactivation, and the rotating
+      // beacon code, which rules cannot verify (no HMAC). See functions/.
+      allow create: if false;
       allow update: if faculty() && resource.data.facultyId == request.auth.uid && validCorrection();
       match /corrections/{auditId} {
         function parent() { return get(/databases/$(database)/documents/attendance/$(recordId)).data; }
@@ -327,6 +305,8 @@ service cloud.firestore {
       allow write: if faculty() && request.auth.uid == facultyId;
     }
     match /rooms/{roomId} { allow read: if signedIn(); }
+    // beacon_keys/{roomId} holds per-room beacon secrets. No client access;
+    // only the Cloud Function (Admin SDK) reads it. Covered by the catch-all.
     // Old locator, prediction and notification collections are intentionally
     // inaccessible in the attendance pilot. No stored data is deleted.
     match /{document=**} { allow read, write: if false; }

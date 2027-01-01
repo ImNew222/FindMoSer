@@ -1,15 +1,15 @@
 /*
  * ═══════════════════════════════════════════════════════════════
  *  FindMoSer BLE Beacon — ESP32-C3 + 0.96" OLED Display
- *  Cebu Eastern College — IoT-Powered Faculty Locator
+ *  Cebu Eastern College — Proximity attendance beacon
  * ═══════════════════════════════════════════════════════════════
  *
  *  Features:
- *  - BLE beacon broadcasting for faculty locator
- *  - 0.96" I2C OLED display with animations
- *  - Startup logo animation
- *  - Live radar/pulse animation showing BLE broadcast
- *  - Room name, uptime, and broadcast count display
+ *  - Advertises FindMoSer_<RoomId> plus a rotating proximity code
+ *    (changes every 30 s) that the Cloud Function verifies
+ *  - Syncs its clock from NTP over Wi-Fi at boot and every 6 hours;
+ *    Wi-Fi is switched off between syncs
+ *  - 0.96" I2C OLED: room name, uptime and code/clock status
  *
  *  WIRING (I2C OLED to ESP32-C3):
  *  ──────────────────────────────
@@ -23,17 +23,39 @@
  *  1. "Adafruit SSD1306" by Adafruit
  *  2. "Adafruit GFX Library" by Adafruit
  *
- *  BEACON NAME — Change line 58 for each room!
+ *  PER-ROOM SETUP: edit beacon_config.h (never edit this file per room).
  *
  * ═══════════════════════════════════════════════════════════════
  */
 
 #include <Wire.h>
+#include <esp_arduino_version.h>
 #include <Adafruit_GFX.h>
 #include <Adafruit_SSD1306.h>
+#if ESP_ARDUINO_VERSION_MAJOR >= 4
+#include <BLE.h>
+#else
 #include <BLEDevice.h>
 #include <BLEUtils.h>
 #include <BLEServer.h>
+#endif
+#include <WiFi.h>
+#include <time.h>
+#include <esp_sntp.h>
+#if ESP_ARDUINO_VERSION_MAJOR >= 4
+#include <psa/crypto.h>
+#else
+#include <mbedtls/md.h>
+#endif
+
+// Per-room settings (room ID, secret key, Wi-Fi) live in beacon_config.h,
+// which is git-ignored. Copy beacon_config.example.h and fill it in with the
+// output of `npm run provision-beacon -- <RoomId>` (see esp32/README.md).
+#if __has_include("beacon_config.h")
+#include "beacon_config.h"
+#else
+#error "Missing beacon_config.h: copy beacon_config.example.h to beacon_config.h and fill it in."
+#endif
 
 // ─── OLED Configuration ───
 #define SCREEN_WIDTH  128
@@ -44,24 +66,35 @@
 #define SCL_PIN       5       // ESP32-C3 I2C SCL
 
 // ─── BLE Configuration ───
-// ╔═══════════════════════════════════════════════════════════╗
-// ║  ⚠️  CHANGE THIS FOR EACH ESP32 BEACON!                  ║
-// ║                                                           ║
-// ║  Beacon 1: "FindMoSer_Library"                            ║
-// ║  Beacon 2: "FindMoSer_DeanOffice"                         ║
-// ║  Beacon 3: "FindMoSer_ComputerLab"                        ║
-// ╚═══════════════════════════════════════════════════════════╝
-#define BEACON_NAME     "FindMoSer_Library"
-#define ROOM_LABEL      "Library"            // Short name for OLED display
+#define BEACON_NAME     "FindMoSer_" BEACON_ROOM_ID
 #define ADV_INTERVAL_MS 500
+
+// ─── Rotating proximity code ───
+// Every CODE_STEP_SEC the beacon advertises
+//   HMAC-SHA256(key, "FMS1" | roomId | counter)[0..7]
+// where counter = unix_time / CODE_STEP_SEC. The Cloud Function recomputes
+// it, so a phone that merely copies the beacon *name* cannot pass.
+#define CODE_STEP_SEC        30
+#define CODE_COMPANY_ID      0xFFFF   // Bluetooth SIG "internal/test" ID
+#define CODE_VERSION         1
+#define CODE_TAG_BYTES       8
+#define TIME_VALID_AFTER     1700000000UL  // anything earlier = clock unset
+#define WIFI_TIMEOUT_MS      30000UL
+#define SYNC_RETRY_MS        60000UL       // retry after a failed sync
+#define RESYNC_INTERVAL_MS   (6UL * 60UL * 60UL * 1000UL)  // every 6 hours
 
 // ─── LED ───
 #define LED_PIN 8
 
 // ─── Global Objects ───
 Adafruit_SSD1306 display(SCREEN_WIDTH, SCREEN_HEIGHT, &Wire, OLED_RESET);
+#if ESP_ARDUINO_VERSION_MAJOR >= 4
+BLEServer bleServer;
+BLEAdvertising bleAdvertising;
+#else
 BLEServer* pServer = nullptr;
 BLEAdvertising* pAdvertising = nullptr;
+#endif
 
 // Animation state
 unsigned long startTime = 0;
@@ -70,6 +103,18 @@ int radarRadius = 0;
 int radarFrame = 0;
 unsigned long lastRadarUpdate = 0;
 unsigned long lastDisplayUpdate = 0;
+
+// Clock + code state
+enum SyncState { SYNC_IDLE, SYNC_CONNECTING };
+SyncState syncState = SYNC_IDLE;
+unsigned long syncStartedAt = 0;
+unsigned long lastSyncAttempt = 0;
+unsigned long lastSyncOk = 0;
+bool sntpStarted = false;
+volatile bool timeSynced = false;      // set by the SNTP callback
+bool clockValid = false;               // true once we have ever synced
+uint32_t currentCounter = 0;           // last counter advertised (0 = none)
+uint8_t beaconKey[16];
 
 // ═══════════════════════════════════════════════════════════
 //  BITMAP: FindMoSer Logo (16x16)
@@ -112,9 +157,9 @@ void playStartupAnimation() {
   display.setTextColor(SSD1306_WHITE);
   display.setCursor(28, 30);
   display.print("FindMoSer");
-  display.setCursor(10, 42);
+  display.setCursor(13, 42);
   display.setTextSize(1);
-  display.print("Faculty Locator");
+  display.print("Attendance Beacon");
   display.setCursor(8, 54);
   display.print("Cebu Eastern College");
   display.display();
@@ -240,10 +285,16 @@ void drawMainDisplay() {
   display.print(secs);
   display.print("s");
 
-  // Broadcast count (bottom right)
-  display.setCursor(80, 54);
-  display.print("TX:");
-  display.print(broadcastCount);
+  // Code status (bottom right): CODE = rotating code live, SYNC = getting
+  // time from Wi-Fi, NOCLK = no valid clock, so phones cannot check in.
+  display.setCursor(86, 54);
+  if (clockValid && currentCounter != 0) {
+    display.printf("CODE %02lu", (unsigned long)(currentCounter % 100));
+  } else if (syncState == SYNC_CONNECTING) {
+    display.print("SYNC..");
+  } else {
+    display.print("NOCLK");
+  }
 
   display.display();
 }
@@ -251,6 +302,202 @@ void drawMainDisplay() {
 // ═══════════════════════════════════════════════════════════
 //  SETUP
 // ═══════════════════════════════════════════════════════════
+// ═══════════════════════════════════════════════════════════
+//  ROTATING CODE
+// ═══════════════════════════════════════════════════════════
+bool parseKey() {
+  const char* hex = BEACON_KEY_HEX;
+  if (strlen(hex) != 32) return false;
+  bool allZero = true;
+  for (int i = 0; i < 16; i++) {
+    char pair[3] = {hex[i * 2], hex[i * 2 + 1], 0};
+    char* end = nullptr;
+    beaconKey[i] = (uint8_t)strtoul(pair, &end, 16);
+    if (end != pair + 2) return false;
+    if (beaconKey[i] != 0) allZero = false;
+  }
+  return !allZero;
+}
+
+// tag = HMAC-SHA256(key, "FMS1" | roomId | counter big-endian)[0..7]
+// Must match computeTag() in functions/src/beacon_code.js.
+void computeTagWith(const uint8_t* key, const char* room, uint32_t counter,
+                    uint8_t* tagOut) {
+  uint8_t msg[64];
+  size_t len = 0;
+  memcpy(msg, "FMS1", 4); len += 4;
+  size_t roomLen = strlen(room);
+  if (roomLen > 48) roomLen = 48;
+  memcpy(msg + len, room, roomLen); len += roomLen;
+  msg[len++] = (counter >> 24) & 0xFF;
+  msg[len++] = (counter >> 16) & 0xFF;
+  msg[len++] = (counter >> 8) & 0xFF;
+  msg[len++] = counter & 0xFF;
+  uint8_t digest[32] = {0};
+#if ESP_ARDUINO_VERSION_MAJOR >= 4
+  if (psa_crypto_init() == PSA_SUCCESS) {
+    psa_key_attributes_t attrs = PSA_KEY_ATTRIBUTES_INIT;
+    psa_set_key_usage_flags(&attrs, PSA_KEY_USAGE_SIGN_MESSAGE);
+    psa_set_key_algorithm(&attrs, PSA_ALG_HMAC(PSA_ALG_SHA_256));
+    psa_set_key_type(&attrs, PSA_KEY_TYPE_HMAC);
+    psa_key_id_t keyId = 0;
+    if (psa_import_key(&attrs, key, 16, &keyId) == PSA_SUCCESS) {
+      size_t macLen = 0;
+      psa_mac_compute(keyId, PSA_ALG_HMAC(PSA_ALG_SHA_256),
+                      msg, len, digest, sizeof(digest), &macLen);
+      psa_destroy_key(keyId);
+    }
+    psa_reset_key_attributes(&attrs);
+  }
+#else
+  mbedtls_md_hmac(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256),
+                  key, 16, msg, len, digest);
+#endif
+  memcpy(tagOut, digest, CODE_TAG_BYTES);
+}
+
+void computeTag(uint32_t counter, uint8_t* tagOut) {
+  computeTagWith(beaconKey, BEACON_ROOM_ID, counter, tagOut);
+}
+
+// Known-answer test shared with functions/test/beacon_code.test.js:
+// key 00..0f, room "Room305", counter 58000000 -> 902d0dc994306ed2.
+bool selfTestTag() {
+  uint8_t key[16];
+  for (int i = 0; i < 16; i++) key[i] = i;
+  const uint8_t expected[CODE_TAG_BYTES] = {0x90, 0x2d, 0x0d, 0xc9, 0x94, 0x30, 0x6e, 0xd2};
+  uint8_t tag[CODE_TAG_BYTES];
+  computeTagWith(key, "Room305", 58000000UL, tag);
+  return memcmp(tag, expected, CODE_TAG_BYTES) == 0;
+}
+
+// Primary advertisement: flags + manufacturer data (the code), when the clock
+// is valid. Scan response: the full name, which Android merges in.
+// Manufacturer payload: company(2, LE) | version(1) | counter(4, BE) | tag(8)
+void applyAdvertisement(uint32_t counter) {
+  BLEAdvertisementData adv;
+#if ESP_ARDUINO_VERSION_MAJOR >= 4
+  adv.setFlags(BLEAdvFlag::GeneralDisc | BLEAdvFlag::BrEdrNotSupported);
+  if (counter != 0) {
+    uint8_t mfgPayload[1 + 4 + CODE_TAG_BYTES];
+    mfgPayload[0] = CODE_VERSION;
+    mfgPayload[1] = (counter >> 24) & 0xFF;
+    mfgPayload[2] = (counter >> 16) & 0xFF;
+    mfgPayload[3] = (counter >> 8) & 0xFF;
+    mfgPayload[4] = counter & 0xFF;
+    computeTag(counter, mfgPayload + 5);
+    // Core 4.x prepends the 2-byte LE company ID and copies raw bytes directly.
+    adv.setManufacturerData(CODE_COMPANY_ID, mfgPayload, sizeof(mfgPayload));
+  }
+  BLEAdvertisementData scanResponse;
+  scanResponse.setName(BEACON_NAME);
+
+  bleAdvertising.stop();
+  bleAdvertising.setAdvertisementData(adv);
+  bleAdvertising.setScanResponseData(scanResponse);
+  bleAdvertising.start();
+#else
+  adv.setFlags(0x06); // LE General Discoverable, BR/EDR not supported
+  if (counter != 0) {
+    uint8_t payload[2 + 1 + 4 + CODE_TAG_BYTES];
+    payload[0] = CODE_COMPANY_ID & 0xFF;
+    payload[1] = (CODE_COMPANY_ID >> 8) & 0xFF;
+    payload[2] = CODE_VERSION;
+    payload[3] = (counter >> 24) & 0xFF;
+    payload[4] = (counter >> 16) & 0xFF;
+    payload[5] = (counter >> 8) & 0xFF;
+    payload[6] = counter & 0xFF;
+    computeTag(counter, payload + 7);
+#if ESP_ARDUINO_VERSION_MAJOR >= 3
+    String data;
+    data.concat(reinterpret_cast<const char*>(payload), sizeof(payload));
+#else
+    std::string data(reinterpret_cast<char*>(payload), sizeof(payload));
+#endif
+    adv.setManufacturerData(data);
+  }
+  BLEAdvertisementData scanResponse;
+  scanResponse.setName(BEACON_NAME);
+
+  pAdvertising->stop();
+  pAdvertising->setAdvertisementData(adv);
+  pAdvertising->setScanResponseData(scanResponse);
+  pAdvertising->start();
+#endif
+  broadcastCount++;
+}
+
+void refreshCode() {
+  uint32_t counter = 0;
+  if (clockValid) {
+    time_t now = time(nullptr);
+    if ((unsigned long)now > TIME_VALID_AFTER) counter = (uint32_t)(now / CODE_STEP_SEC);
+  }
+  if (counter == currentCounter) return;
+  currentCounter = counter;
+  applyAdvertisement(counter);
+  Serial.printf("[CODE] counter=%lu %s\n", (unsigned long)counter,
+                counter ? "(live)" : "(no clock, name only)");
+}
+
+// ═══════════════════════════════════════════════════════════
+//  CLOCK SYNC (Wi-Fi + NTP, non-blocking)
+// ═══════════════════════════════════════════════════════════
+// Wi-Fi is only on while syncing. The ESP32 keeps time on its own between
+// syncs, so the beacon keeps working if Wi-Fi drops later. It only stops
+// advertising codes if it has never synced since power-on.
+void onTimeSynced(struct timeval* tv) { timeSynced = true; }
+
+void startSync() {
+  Serial.printf("[TIME] Connecting to Wi-Fi '%s'...\n", WIFI_SSID);
+  timeSynced = false;
+  sntpStarted = false;
+  WiFi.mode(WIFI_STA);
+  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+  syncState = SYNC_CONNECTING;
+  syncStartedAt = millis();
+  lastSyncAttempt = syncStartedAt;
+}
+
+void stopWifi() {
+#if ESP_ARDUINO_VERSION_MAJOR >= 3
+  if (esp_sntp_enabled()) esp_sntp_stop();
+#else
+  if (sntp_enabled()) sntp_stop();
+#endif
+  WiFi.disconnect(true);
+  WiFi.mode(WIFI_OFF);
+  syncState = SYNC_IDLE;
+}
+
+void updateSync() {
+  unsigned long now = millis();
+  if (syncState == SYNC_IDLE) {
+    unsigned long wait = clockValid ? RESYNC_INTERVAL_MS : SYNC_RETRY_MS;
+    if (lastSyncAttempt == 0 || now - lastSyncAttempt >= wait) startSync();
+    return;
+  }
+  if (!sntpStarted && WiFi.status() == WL_CONNECTED) {
+    Serial.println("[TIME] Wi-Fi connected, asking NTP...");
+    esp_sntp_set_time_sync_notification_cb(onTimeSynced);
+    configTime(0, 0, "time.google.com", "pool.ntp.org", "time.cloudflare.com");
+    sntpStarted = true;
+  }
+  if (timeSynced && (unsigned long)time(nullptr) > TIME_VALID_AFTER) {
+    clockValid = true;
+    lastSyncOk = now;
+    Serial.printf("[TIME] ✅ Synced: unix=%lu\n", (unsigned long)time(nullptr));
+    stopWifi();
+    return;
+  }
+  if (now - syncStartedAt >= WIFI_TIMEOUT_MS) {
+    Serial.println(clockValid
+        ? "[TIME] ⚠️ Resync failed; keeping the current clock."
+        : "[TIME] ❌ Sync failed; no codes until the clock is set. Retrying in 60s.");
+    stopWifi();
+  }
+}
+
 void setup() {
   Serial.begin(115200);
   delay(500);
@@ -280,23 +527,41 @@ void setup() {
   Serial.print("[BLE] Beacon Name: ");
   Serial.println(BEACON_NAME);
 
+  bool keyOk = parseKey();
+  bool hmacOk = selfTestTag();
+  Serial.println(hmacOk ? "[CODE] ✅ HMAC self-test passed"
+                        : "[CODE] ❌ HMAC self-test FAILED");
+  if (!keyOk || !hmacOk) {
+    Serial.println(keyOk ? "[CODE] Halting: codes would not verify."
+                         : "[CODE] ❌ BEACON_KEY_HEX must be 32 non-zero hex characters. Halting.");
+    display.clearDisplay();
+    display.setTextSize(1);
+    display.setCursor(0, 20);
+    display.print(keyOk ? "HMAC self-test fail" : "Bad BEACON_KEY_HEX");
+    display.display();
+    while (true) delay(1000);
+  }
+
+#if ESP_ARDUINO_VERSION_MAJOR >= 4
+  BTStatus bleStatus = BLE.begin(BEACON_NAME);
+  if (!bleStatus) {
+    Serial.printf("[BLE] ❌ BLE init failed (%s). Halting.\n", bleStatus.toString());
+    while (true) delay(1000);
+  }
+  bleServer = BLE.createServer();
+  BLE.setPower(9); // +9 dBm (matches ESP_PWR_LVL_P9)
+
+  bleAdvertising = BLE.getAdvertising();
+  bleAdvertising.setScanResponse(true);
+  bleAdvertising.setMinPreferred(0x06);
+  bleAdvertising.setMaxPreferred(0x12);
+  bleAdvertising.setInterval(ADV_INTERVAL_MS, ADV_INTERVAL_MS);
+#else
   BLEDevice::init(BEACON_NAME);
   pServer = BLEDevice::createServer();
   BLEDevice::setPower(ESP_PWR_LVL_P9);
 
   pAdvertising = BLEDevice::getAdvertising();
-
-  // The name is placed in both the advertisement and the scan response.
-  // Some Android phones only expose advName when the scan response contains it.
-  BLEAdvertisementData advertisementData;
-  advertisementData.setName(BEACON_NAME);
-  advertisementData.setFlags(0x06); // LE General Discoverable, BR/EDR not supported
-  pAdvertising->setAdvertisementData(advertisementData);
-
-  BLEAdvertisementData scanResponseData;
-  scanResponseData.setName(BEACON_NAME);
-  pAdvertising->setScanResponseData(scanResponseData);
-
   pAdvertising->setScanResponse(true);
   pAdvertising->setMinPreferred(0x06);
   pAdvertising->setMaxPreferred(0x12);
@@ -304,9 +569,12 @@ void setup() {
   uint16_t advInterval = (uint16_t)(ADV_INTERVAL_MS / 0.625);
   pAdvertising->setMinInterval(advInterval);
   pAdvertising->setMaxInterval(advInterval);
+#endif
 
-  BLEDevice::startAdvertising();
-  Serial.println("[BLE] ✅ Beacon is broadcasting!");
+  // Name only until the clock is synced; refreshCode() adds the code later.
+  applyAdvertisement(0);
+  Serial.println("[BLE] ✅ Beacon is broadcasting (waiting for clock)!");
+  startSync();
 
   startTime = millis();
 
@@ -350,19 +618,14 @@ void loop() {
     lastBlink = now;
   }
 
-  // Re-start advertising every 30 seconds + count broadcasts
-  static unsigned long lastRestart = 0;
-  if (now - lastRestart >= 30000) {
-    BLEDevice::startAdvertising();
-    broadcastCount++;
-    lastRestart = now;
+  // Keep the clock fresh and rotate the advertised code each time step.
+  updateSync();
+  refreshCode();
 
-    Serial.print("[");
-    Serial.print(now / 1000);
-    Serial.print("s] Beacon '");
-    Serial.print(BEACON_NAME);
-    Serial.print("' broadcasting... (TX #");
-    Serial.print(broadcastCount);
-    Serial.println(")");
+  static unsigned long lastLog = 0;
+  if (now - lastLog >= 30000) {
+    lastLog = now;
+    Serial.printf("[%lus] '%s' counter=%lu clock=%s\n", now / 1000, BEACON_NAME,
+                  (unsigned long)currentCounter, clockValid ? "ok" : "unset");
   }
 }

@@ -1,6 +1,8 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../../../core/app_theme.dart';
+import '../../../shared/services/sound_service.dart';
 
 /// Neumorphic raised button with press animation
 ///
@@ -69,6 +71,7 @@ class _GradientButtonState extends State<GradientButton>
           : (_) {
               _controller.reverse();
               setState(() => _isPressed = false);
+              unawaited(SoundService.instance.playTap());
               widget.onPressed?.call();
             },
       onTapCancel: isDisabled

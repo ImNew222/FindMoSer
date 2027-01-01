@@ -143,15 +143,20 @@ class _BleReadinessBannerState extends State<BleReadinessBanner>
       margin: const EdgeInsets.fromLTRB(16, 8, 16, 0),
       padding: const EdgeInsets.fromLTRB(12, 10, 4, 10),
       decoration: BoxDecoration(
-        color: AppTheme.warning.withValues(alpha: 0.12),
+        color: AppTheme.neumorphicLight,
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: AppTheme.warning.withValues(alpha: 0.35)),
+        border: Border.all(color: AppTheme.warning.withValues(alpha: 0.45)),
       ),
       child: Row(
         children: [
           const Icon(Icons.warning_amber_rounded, color: AppTheme.warning),
           const SizedBox(width: 10),
-          Expanded(child: Text(message, style: const TextStyle(fontSize: 13))),
+          Expanded(
+            child: Text(
+              message,
+              style: const TextStyle(fontSize: 13, color: AppTheme.textPrimary),
+            ),
+          ),
           if (action != null) TextButton(onPressed: _fix, child: Text(action)),
         ],
       ),

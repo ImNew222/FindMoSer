@@ -26,7 +26,22 @@ beforeEach(async()=>{
   await batch.commit();
  });
 });
-test('enrolled bound student can submit a matching scan',async()=>{await assertSucceeds(setDoc(doc(auth('alice'),'attendance/session1_alice'),attendance()));});
+test('clients can never create receipts: only the submitAttendance function can',async()=>{
+ // Even a perfectly valid-looking receipt is refused. The Cloud Function
+ // (Admin SDK) re-checks it and verifies the rotating beacon code.
+ await assertFails(setDoc(doc(auth('alice'),'attendance/session1_alice'),attendance()));
+ await assertFails(setDoc(doc(auth('bob'),'attendance/session1_alice'),attendance()));
+ await assertFails(setDoc(doc(auth('teacher'),'attendance/session1_alice'),attendance()));
+ await assertFails(setDoc(doc(auth('adminx'),'attendance/session1_alice'),attendance()));
+});
+test('beacon keys are unreadable and unwritable by every client',async()=>{
+ await admin(db=>setDoc(doc(db,'beacon_keys/Room305'),{keyHex:'00'.repeat(16),roomId:'Room305'}));
+ for(const uid of ['alice','teacher','adminx']){
+  await assertFails(getDoc(doc(auth(uid),'beacon_keys/Room305')));
+  await assertFails(getDocs(collection(auth(uid),'beacon_keys')));
+  await assertFails(setDoc(doc(auth(uid),'beacon_keys/Room306'),{keyHex:'11'.repeat(16)}));
+ }
+});
 test('student queries work only for own attendance',async()=>{
  await putAttendance(); const db=auth('alice');
  await assertSucceeds(getDocs(query(collection(db,'attendance'),where('studentId','==','alice'),where('date','==',date()))));
@@ -63,44 +78,10 @@ test('a student who joined the class code late reads the open session',async()=>
  await assertSucceeds(setDoc(doc(auth('teacher'),'attendance_sessions/newsessioncode'),session({classId:'class2',subject:'IT 102',joinCode:'ZZZ999',openedAt:serverTimestamp()})));
  await assertFails(setDoc(doc(auth('teacher'),'attendance_sessions/badcode'),session({classId:'class2',subject:'IT 102',joinCode:'short',openedAt:serverTimestamp()})));
 });
-test('duplicates cannot overwrite original evidence',async()=>{
- const ref=doc(auth('alice'),'attendance/session1_alice'); await assertSucceeds(setDoc(ref,attendance()));
+test('function-written evidence cannot be overwritten or deleted by clients',async()=>{
+ await putAttendance(); const ref=doc(auth('alice'),'attendance/session1_alice');
  await assertFails(setDoc(ref,attendance({rssi:-50})));
  await assertFails(deleteDoc(ref));
-});
-test('wrong room, weak signal, insufficient dwell and noninteger evidence fail',async()=>{
- for(const change of [{roomId:'Room306'},{beaconId:'FindMoSer_Room306'},{rssi:-71},{dwellSeconds:14},{dwellSeconds:15.5},{rssi:3}]) await assertFails(setDoc(doc(auth('alice'),'attendance/session1_alice'),attendance(change)));
-});
-test('unbound or non-enrolled student cannot submit',async()=>{
- await assertFails(setDoc(doc(auth('alice'),'attendance/session1_alice'),attendance({deviceId:'1123456789abcdef'})));
- await assertFails(setDoc(doc(auth('bob'),'attendance/session1_bob'),attendance({studentId:'bob',studentName:'Bob',deviceId:'1123456789abcdef'})));
-});
-test('student cannot submit as another user or random document ID',async()=>{
- await assertFails(setDoc(doc(auth('bob'),'attendance/session1_alice'),attendance()));
- await assertFails(setDoc(doc(auth('alice'),'attendance/random'),attendance()));
-});
-test('offline scans syncing after close are accepted when evidence is inside the window',async()=>{
- await admin(db=>setDoc(doc(db,'attendance_sessions/session1'),session({status:'closed'})));
- await assertSucceeds(setDoc(doc(auth('alice'),'attendance/session1_alice'),attendance()));
-});
-test('evidence outside the window or past the 24h sync grace fails',async()=>{
- for(const change of [{},{closesAt:Timestamp.fromMillis(Date.now()-10000)}]){
-  await admin(db=>setDoc(doc(db,'attendance_sessions/session1'),session({status:'closed',...change})));
-  await assertFails(setDoc(doc(auth('alice'),'attendance/session1_alice'),attendance({localTimestamp:Timestamp.fromMillis(Date.now()-120000)})));
- }
- await admin(db=>setDoc(doc(db,'attendance_sessions/session1'),session({status:'closed'})));
- await assertFails(setDoc(doc(auth('alice'),'attendance/session1_alice'),attendance({localTimestamp:Timestamp.fromMillis(Date.now()+700000)})));
- await admin(db=>setDoc(doc(db,'attendance_sessions/session1'),session({status:'closed',openedAt:Timestamp.fromMillis(Date.now()-90000000),closesAt:Timestamp.fromMillis(Date.now()-86500000)})));
- await assertFails(setDoc(doc(auth('alice'),'attendance/session1_alice'),attendance({localTimestamp:Timestamp.fromMillis(Date.now()-89900000)})));
-});
-test('evidence at the exact window edges is half-open',async()=>{
- const openedAt=Date.now()-60000,closesAt=Date.now()+600000;
- await admin(db=>setDoc(doc(db,'attendance_sessions/session1'),session({status:'closed',openedAt:Timestamp.fromMillis(openedAt),closesAt:Timestamp.fromMillis(closesAt)})));
- await assertSucceeds(setDoc(doc(auth('alice'),'attendance/session1_alice'),attendance({localTimestamp:Timestamp.fromMillis(openedAt)})));
- await assertFails(setDoc(doc(auth('alice'),'attendance/session1_alice'),attendance({localTimestamp:Timestamp.fromMillis(closesAt)})));
-});
-test('quick scan, forged timestamp/status/name and extra fields fail',async()=>{
- for(const change of [{classId:'quick_scan'},{serverTimestamp:Timestamp.fromMillis(1)},{attendanceStatus:'excused'},{studentName:'Someone else'},{facultyId:'otherteacher'},{date:'2000-01-01'},{admin:true}]) await assertFails(setDoc(doc(auth('alice'),'attendance/session1_alice'),attendance(change)));
 });
 test('anonymous clients cannot read or write attendance',async()=>{
  const db=env.unauthenticatedContext().firestore();
@@ -285,14 +266,11 @@ test('admin soft-deactivation only touches students and is reversible',async()=>
   await assertFails(updateDoc(doc(adm,'users/teacher'),{deactivated:true}));
   await assertSucceeds(updateDoc(doc(adm,'users/alice'),{deactivated:false}));
 });
-test('a deactivated student cannot submit scans or file device requests',async()=>{
-  await assertSucceeds(setDoc(doc(auth('alice'),'attendance/session1_alice'),attendance()));
+test('a deactivated student cannot file device requests',async()=>{
+  // Scan submission for deactivated students is refused by the Cloud Function
+  // (functions/test/validate.test.js).
   await admin(async db=>{await setDoc(doc(db,'users/alice'),{deactivated:true},{merge:true});});
-  await admin(async db=>{await deleteDoc(doc(db,'attendance/session1_alice'));});
-  await assertFails(setDoc(doc(auth('alice'),'attendance/session1_alice'),attendance()));
   await assertFails(setDoc(doc(auth('alice'),'device_change_requests/alice'),{studentId:'alice',newDeviceId:'3123456789abcdef',reason:'My original phone was lost at the fest.',status:'pending',requestedAt:serverTimestamp()}));
-  await assertSucceeds(updateDoc(doc(env.authenticatedContext('adminx',{email:'adminx@cec.test'}).firestore(),'users/alice'),{deactivated:false}));
-  await assertSucceeds(setDoc(doc(auth('alice'),'attendance/session1_alice'),attendance()));
 });
 test('admin force-unbind is atomic across profile and ownership row',async()=>{
   const adm=env.authenticatedContext('adminx',{email:'adminx@cec.test'}).firestore();

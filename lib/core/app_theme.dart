@@ -1,41 +1,41 @@
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 
-/// FindMoSer App Theme — Clean White Neumorphism with blue accents
+/// FindMoSer App Theme — Ice-Blue Neumorphism with Deep Navy & Royal Blue accents
 class AppTheme {
   AppTheme._();
 
-  // ─── Brand Colors (Blue) ───
-  static const Color primary = Color(0xFF245EA8); // Clean blue
-  static const Color primaryLight = Color(0xFF3B70B4);
-  static const Color primaryDark = Color(0xFF184B8A);
-  static const Color accent = Color(0xFF315D91); // Soft blue
+  // ─── Brand Colors (Palette: #081F5C, #334EAC, #7096D1) ───
+  static const Color primary = Color(0xFF334EAC); // Royal blue
+  static const Color primaryLight = Color(0xFF7096D1); // Soft sky blue
+  static const Color primaryDark = Color(0xFF081F5C); // Deep navy
+  static const Color accent = Color(0xFF7096D1); // Soft sky blue
 
-  // ─── Background Colors (Neumorphic base) ───
-  static const Color background = Color(0xFFECEFF1); // Cool light gray
+  // ─── Background Colors (Neumorphic base: #E7F1FF / #D0E3FF / #F9FCFF) ───
+  static const Color background = Color(0xFFE7F1FF); // Very light ice blue
   static const Color surface = Color(
-    0xFFECEFF1,
+    0xFFE7F1FF,
   ); // Same as bg for true neumorphism
-  static const Color surfaceVariant = Color(0xFFE0E3E7); // Slightly darker
+  static const Color surfaceVariant = Color(0xFFD0E3FF); // Soft ice blue
 
-  // ─── Text Colors (Cool) ───
-  static const Color textPrimary = Color(0xFF2D3436); // Cool dark
-  static const Color textSecondary = Color(0xFF636E72); // Cool medium
-  static const Color textHint = Color(0xFF596873); // Cool light
-  static const Color border = Color(0xFFDFE6E9); // Cool border
+  // ─── Text Colors (Navy-tinted) ───
+  static const Color textPrimary = Color(0xFF081F5C); // Deep navy
+  static const Color textSecondary = Color(0xFF334EAC); // Royal blue
+  static const Color textHint = Color(0xFF5A73A8); // Muted slate blue
+  static const Color border = Color(0xFFD0E3FF); // Soft ice blue border
 
   // ─── Status Colors ───
   static const Color success = Color(0xFF13745C); // Teal green
   static const Color warning = Color(0xFF805A08); // Golden
   static const Color error = Color(0xFFB43D30); // Coral
   static const Color online = Color(0xFF13745C);
-  static const Color offline = Color(0xFF596873);
+  static const Color offline = Color(0xFF5A73A8);
 
   // ─── Neumorphic Shadow Colors ───
   static const Color neumorphicLight = Color(
-    0xFFFFFFFF,
-  ); // Pure white highlight
-  static const Color neumorphicDark = Color(0xFFD1D9E6); // Cool shadow
+    0xFFF9FCFF,
+  ); // Ice-white highlight
+  static const Color neumorphicDark = Color(0xFFD0E3FF); // Soft ice-blue shadow
 
   // ─── Neumorphic Decorations ───
 
@@ -94,13 +94,13 @@ class AppTheme {
 
   // ─── Legacy Gradient (kept for smooth migration) ───
   static const LinearGradient primaryGradient = LinearGradient(
-    colors: [primary, Color(0xFF3B70B4)],
+    colors: [primary, primaryLight],
     begin: Alignment.topLeft,
     end: Alignment.bottomRight,
   );
 
   static const LinearGradient accentGradient = LinearGradient(
-    colors: [accent, Color(0xFF345F92)],
+    colors: [primaryDark, primary],
     begin: Alignment.topLeft,
     end: Alignment.bottomRight,
   );

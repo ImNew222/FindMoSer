@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:findmoser_app/features/attendance/models/attendance_model.dart';
 import 'package:findmoser_app/features/attendance/models/attendance_session_model.dart';
+import 'package:findmoser_app/features/attendance/models/beacon_code.dart';
 import 'package:findmoser_app/features/attendance/models/schedule_model.dart';
 import 'package:findmoser_app/features/attendance/services/attendance_outbox.dart';
 import 'package:findmoser_app/features/attendance/services/attendance_service.dart';
@@ -15,6 +16,27 @@ const _uid = 'student-one';
 const _phone = '0123456789abcdef';
 const _session = 'session-one';
 final _id = AttendanceService.recordId(_session, _uid);
+
+/// Receipts go through the Cloud Function in production. Here the fake store
+/// stands in for it, so these tests cover the client outbox/retry logic.
+AttendanceService _svc({
+  FirebaseFirestore? db,
+  AttendanceOutbox? outbox,
+  String? Function()? currentUid,
+}) {
+  final store = db ?? FakeFirebaseFirestore();
+  return AttendanceService(
+    db: store,
+    outbox: outbox,
+    currentUid: currentUid,
+    submitter: (record) => store
+        .collection('attendance')
+        .doc(record.id)
+        .set(record.toFirestore()),
+  );
+}
+
+const _code = BeaconCode(counter: 58000000, tag: '902d0dc994306ed2');
 
 Future<void> _seed(FirebaseFirestore db) async {
   await db.collection('users').doc(_uid).set({
@@ -44,6 +66,7 @@ Future<String> _record(
   String beaconId = 'FindMoSer_Room305',
   int rssi = -64,
   int dwellSeconds = 15,
+  List<BeaconCode> beaconCodes = const [_code],
 }) => service.recordAttendance(
   sessionId: _session,
   studentId: _uid,
@@ -57,27 +80,30 @@ Future<String> _record(
   rssi: rssi,
   dwellSeconds: dwellSeconds,
   deviceId: _phone,
+  beaconCodes: beaconCodes,
 );
 
-AttendanceRecord _receipt({SyncStatus status = SyncStatus.pending}) =>
-    AttendanceRecord(
-      id: _id,
-      studentId: _uid,
-      studentName: 'Verified Name',
-      facultyId: 'faculty-one',
-      classId: 'class-one',
-      sessionId: _session,
-      subject: 'Programming',
-      beaconId: 'FindMoSer_Room305',
-      roomId: 'Room305',
-      zoneName: 'Room305',
-      rssi: -64,
-      dwellSeconds: 15,
-      deviceId: _phone,
-      localTimestamp: DateTime.now(),
-      date: CampusTime.dateKey(DateTime.now()),
-      syncStatus: status,
-    );
+AttendanceRecord _receipt({
+  SyncStatus status = SyncStatus.pending,
+  String? date,
+}) => AttendanceRecord(
+  id: _id,
+  studentId: _uid,
+  studentName: 'Verified Name',
+  facultyId: 'faculty-one',
+  classId: 'class-one',
+  sessionId: _session,
+  subject: 'Programming',
+  beaconId: 'FindMoSer_Room305',
+  roomId: 'Room305',
+  zoneName: 'Room305',
+  rssi: -64,
+  dwellSeconds: 15,
+  deviceId: _phone,
+  localTimestamp: DateTime.now(),
+  date: date ?? CampusTime.dateKey(DateTime.now()),
+  syncStatus: status,
+);
 
 AttendanceSession _sessionEnvelope() => AttendanceSession(
       id: _session,
@@ -168,7 +194,7 @@ void main() {
       final db = FakeFirebaseFirestore();
       await _seed(db);
       final outbox = AttendanceOutbox();
-      final service = AttendanceService(
+      final service = _svc(
         db: db,
         outbox: outbox,
         currentUid: () => _uid,
@@ -192,7 +218,7 @@ void main() {
     () async {
       final db = FakeFirebaseFirestore();
       await _seed(db);
-      final service = AttendanceService(db: db, currentUid: () => _uid);
+      final service = _svc(db: db, currentUid: () => _uid);
       Future<void> expectRejected() async => expectLater(
         service.preflightSession(
           sessionId: _session,
@@ -225,7 +251,7 @@ void main() {
       final db = FakeFirebaseFirestore();
       await _seed(db);
       final outbox = AttendanceOutbox();
-      final service = AttendanceService(
+      final service = _svc(
         db: db,
         outbox: outbox,
         currentUid: () => _uid,
@@ -237,6 +263,26 @@ void main() {
       );
       await expectLater(_record(service, rssi: -71), throwsStateError);
       await expectLater(_record(service, dwellSeconds: 14), throwsStateError);
+      expect((await db.collection('attendance').get()).docs, isEmpty);
+      expect(await outbox.read(_uid), isEmpty);
+    },
+  );
+
+  test(
+    'empty beaconCodes throws StateError and writes nothing to Firestore or outbox',
+    () async {
+      final db = FakeFirebaseFirestore();
+      await _seed(db);
+      final outbox = AttendanceOutbox();
+      final service = _svc(
+        db: db,
+        outbox: outbox,
+        currentUid: () => _uid,
+      );
+      await expectLater(
+        _record(service, beaconCodes: const []),
+        throwsStateError,
+      );
       expect((await db.collection('attendance').get()).docs, isEmpty);
       expect(await outbox.read(_uid), isEmpty);
     },
@@ -257,13 +303,13 @@ void main() {
       final outbox = AttendanceOutbox();
       await expectLater(
         _record(
-          AttendanceService(db: db, outbox: outbox, currentUid: () => _uid),
+          _svc(db: db, outbox: outbox, currentUid: () => _uid),
         ),
         throwsA(isA<FirebaseException>()),
       );
       final restored = AttendanceOutbox();
       expect((await restored.read(_uid)).single.syncStatus, SyncStatus.failed);
-      final restarted = AttendanceService(
+      final restarted = _svc(
         db: data,
         outbox: restored,
         currentUid: () => _uid,
@@ -288,7 +334,7 @@ void main() {
       final outbox = AttendanceOutbox();
       await outbox.put(_receipt());
       final removed = outbox.changes.firstWhere((uid) => uid == _uid);
-      final service = AttendanceService(
+      final service = _svc(
         db: db,
         outbox: outbox,
         currentUid: () => _uid,
@@ -313,7 +359,7 @@ void main() {
       final db = FakeFirebaseFirestore();
       await _seed(db);
       final outbox = _FailingCleanupOutbox();
-      final service = AttendanceService(
+      final service = _svc(
         db: db,
         outbox: outbox,
         currentUid: () => _uid,
@@ -345,7 +391,7 @@ void main() {
           );
         };
       final outbox = AttendanceOutbox();
-      final service = AttendanceService(
+      final service = _svc(
         db: db,
         outbox: outbox,
         currentUid: () => _uid,
@@ -359,7 +405,7 @@ void main() {
       // A later app session with connectivity reconciles the persisted receipt.
       final restored = AttendanceOutbox();
       final removed = restored.changes.firstWhere((uid) => uid == _uid);
-      final restarted = AttendanceService(
+      final restarted = _svc(
         db: data,
         outbox: restored,
         currentUid: () => _uid,
@@ -393,7 +439,7 @@ void main() {
           );
         };
       final outbox = AttendanceOutbox();
-      final service = AttendanceService(
+      final service = _svc(
         db: db,
         outbox: outbox,
         currentUid: () => _uid,
@@ -419,7 +465,7 @@ void main() {
         await ref.set(value, options);
       };
     var activeUid = _uid;
-    final service = AttendanceService(db: db, currentUid: () => activeUid);
+    final service = _svc(db: db, currentUid: () => activeUid);
     final first = _record(service);
     await entered.future.timeout(const Duration(seconds: 2));
     activeUid = 'different-student';
@@ -431,7 +477,7 @@ void main() {
   });
 
   test('CSV escapes formulas and quotes while omitting pending receipts', () {
-    final service = AttendanceService(
+    final service = _svc(
       db: FakeFirebaseFirestore(),
       currentUid: () => _uid,
     );
@@ -457,7 +503,7 @@ void main() {
 
   test('range export assembles receipts, marks and no-evidence rows', () async {
     final db = FakeFirebaseFirestore();
-    final service = AttendanceService(db: db, currentUid: () => _uid);
+    final service = _svc(db: db, currentUid: () => _uid);
     await db.collection('attendance_sessions').doc('session-one').set({
       'facultyId': 'faculty-one',
       'classId': 'class-one',
@@ -481,7 +527,7 @@ void main() {
       'enrolledStudentIds': ['student-two'],
     });
     await db.collection('attendance').doc(_id).set(
-      _receipt(status: SyncStatus.synced)
+      _receipt(status: SyncStatus.synced, date: '2026-10-07')
           .copyWith(serverTimestamp: DateTime.utc(2026, 10, 7, 2))
           .toFirestore(),
     );
@@ -521,6 +567,8 @@ void main() {
     final markRow = rows.singleWhere((r) => r.endsWith(',"faculty mark"'));
     expect(markRow, contains('"student-two","Two Name"'));
     expect(markRow, contains('"absent"'));
+    expect(markRow, contains('"slept in"'));
+    expect(AttendanceService.buildExcelCsv(csv).startsWith('\uFEFF'), isTrue);
     final lastRow = rows.last;
     expect(lastRow, endsWith(',"no evidence"'));
     expect(lastRow, contains('"2026-10-14","session-two","student-two"'));
@@ -529,7 +577,7 @@ void main() {
   test(
     'unreadable local receipts surface through the stream without an uncaught recovery error',
     () async {
-      final service = AttendanceService(
+      final service = _svc(
         db: FakeFirebaseFirestore(),
         outbox: _UnreadableOutbox(),
         currentUid: () => _uid,
@@ -668,6 +716,58 @@ void main() {
             reason: 'Repeat same status correction.',
           ),
           throwsStateError,
+        );
+      },
+    );
+
+    test('syncPendingReceipts uploads queued outbox items and clears them', () async {
+      final db = FakeFirebaseFirestore();
+      await _seed(db);
+      final outbox = AttendanceOutbox();
+      final pending = _receipt(status: SyncStatus.pending);
+      await outbox.put(pending);
+
+      final service = _svc(
+        db: db,
+        outbox: outbox,
+        currentUid: () => _uid,
+      );
+      final summary = await service.syncPendingReceipts(_uid);
+
+      expect(summary.synced, 1);
+      expect(summary.pending, 0);
+      expect(summary.failed, 0);
+      expect(await outbox.read(_uid), isEmpty);
+      expect((await db.collection('attendance').doc(_id).get()).exists, isTrue);
+    });
+
+    test(
+      'syncPendingReceipts keeps receipt pending on cloud_functions internal error',
+      () async {
+        final db = FakeFirebaseFirestore();
+        await _seed(db);
+        final outbox = AttendanceOutbox();
+        await outbox.put(_receipt(status: SyncStatus.pending));
+
+        final service = AttendanceService(
+          db: db,
+          outbox: outbox,
+          currentUid: () => _uid,
+          submitter: (_) async {
+            throw FirebaseException(
+              plugin: 'cloud_functions',
+              code: 'internal',
+            );
+          },
+        );
+        final summary = await service.syncPendingReceipts(_uid);
+
+        expect(summary.synced, 0);
+        expect(summary.pending, 1);
+        expect(summary.failed, 0);
+        expect(
+          (await outbox.read(_uid)).single.syncStatus,
+          SyncStatus.pending,
         );
       },
     );

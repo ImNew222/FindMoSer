@@ -45,10 +45,14 @@ class AttendanceDwellTracker {
     if (beaconKey.isEmpty ||
         roomId.isEmpty ||
         (expectedRoom != null && roomId != expectedRoom) ||
-        rssi < rssiThreshold ||
         rssi > 0) {
       reset();
       return true;
+    }
+    // Ignore momentary weak signal dips instead of wiping out dwell progress;
+    // sustained weak/missing readings expire naturally after maximumGap.
+    if (rssi < rssiThreshold) {
+      return false;
     }
     if (_beaconKey != beaconKey ||
         _roomId != roomId ||

@@ -53,16 +53,30 @@ void main() {
   });
 
   test(
-    'weak or invalid signal restarts evidence from the next valid reading',
+    'brief weak signal dips do not cancel dwell; sustained loss or invalid signal resets',
     () {
       for (var second = 0; second <= 10; second++) {
         reading(second);
       }
-      reading(11, rssi: -71);
-      expect(tracker.hasEvidence, isFalse);
+      // Momentary RSSI dip within the 3-second grace window preserves dwell.
+      reading(11, rssi: -75);
+      expect(tracker.hasEvidence, isTrue);
+      expect(tracker.verifiedDuration, const Duration(seconds: 10));
+
+      // Recovering with a valid reading resumes progress cleanly.
       reading(12);
-      expect(tracker.verifiedDuration, Duration.zero);
-      reading(13, rssi: 1);
+      expect(tracker.hasEvidence, isTrue);
+      expect(tracker.verifiedDuration, const Duration(seconds: 12));
+
+      // Sustained weak readings past the 3-second gap expire and reset.
+      reading(14, rssi: -75);
+      expect(tracker.expire(start.add(const Duration(seconds: 16))), isTrue);
+      expect(tracker.hasEvidence, isFalse);
+
+      // Invalid positive RSSI still immediately resets evidence.
+      reading(17);
+      expect(tracker.hasEvidence, isTrue);
+      reading(18, rssi: 1);
       expect(tracker.hasEvidence, isFalse);
     },
   );

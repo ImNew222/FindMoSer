@@ -1,9 +1,12 @@
+import 'dart:async';
+import 'dart:io';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
-import 'package:share_plus/share_plus.dart';
-import 'dart:io';
 import 'package:path_provider/path_provider.dart';
+import 'package:share_plus/share_plus.dart';
 import '../../../core/app_theme.dart';
+import '../../../shared/services/sound_service.dart';
 import '../services/attendance_service.dart';
 
 /// Neumorphic export button that generates and shares a CSV file.
@@ -40,9 +43,22 @@ class _AttendanceExportButtonState extends State<AttendanceExportButton> {
 
   Future<void> _export() async {
     if (_exporting) return;
+    unawaited(SoundService.instance.playTap());
     setState(() => _exporting = true);
 
     try {
+      if (kIsWeb) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text(
+                'CSV export downloads are available in the Android app.',
+              ),
+            ),
+          );
+        }
+        return;
+      }
       final service = AttendanceService();
       final csv = widget.csvBuilder != null
           ? await widget.csvBuilder!()
@@ -60,10 +76,10 @@ class _AttendanceExportButtonState extends State<AttendanceExportButton> {
       final file = File(
         '${dir.path}/attendance_${widget.subject.replaceAll(RegExp(r"[^A-Za-z0-9_-]"), "_")}_${widget.fromDate ?? 'all'}_${DateTime.now().millisecondsSinceEpoch}.csv',
       );
-      await file.writeAsString(csv);
+      await file.writeAsString(AttendanceService.buildExcelCsv(csv));
 
       await Share.shareXFiles([
-        XFile(file.path),
+        XFile(file.path, mimeType: 'text/csv'),
       ], subject: 'Attendance — ${widget.subject}');
     } catch (e) {
       if (mounted) {

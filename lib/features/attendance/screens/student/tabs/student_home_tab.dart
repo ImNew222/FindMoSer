@@ -1,8 +1,10 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import '../../../../../core/app_theme.dart';
 import '../../../../../shared/providers/auth_provider.dart';
+import '../../../../../shared/services/sound_service.dart';
 import '../../../providers/attendance_provider.dart';
 import '../../../providers/attendance_sessions_provider.dart';
 import '../../../providers/campus_clock_provider.dart';
@@ -58,12 +60,18 @@ class StudentHomeTab extends ConsumerWidget {
                 runSpacing: 8,
                 children: [
                   FilledButton.icon(
-                    onPressed: () => showClassPickerSheet(context),
+                    onPressed: () {
+                      unawaited(SoundService.instance.playTap());
+                      showClassPickerSheet(context);
+                    },
                     icon: const Icon(Icons.bluetooth_searching),
                     label: const Text('Check attendance'),
                   ),
                   OutlinedButton.icon(
-                    onPressed: () => showJoinClassDialog(context),
+                    onPressed: () {
+                      unawaited(SoundService.instance.playTap());
+                      showJoinClassDialog(context);
+                    },
                     icon: const Icon(Icons.vpn_key_outlined),
                     label: const Text('Join a class'),
                   ),

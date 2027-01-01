@@ -311,28 +311,18 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   Widget _buildHeader() {
     return Column(
       children: [
-        // Neumorphic raised circle with location pin
+        // Neumorphic raised rounded tile with FindMoSer logo mark
         Container(
-          width: 72,
-          height: 72,
+          width: 84,
+          height: 84,
+          padding: const EdgeInsets.all(14),
           decoration: AppTheme.neumorphicDecoration(
-            borderRadius: 36,
+            borderRadius: 24,
             blurRadius: 12,
           ),
-          child: Center(
-            child: Container(
-              width: 56,
-              height: 56,
-              decoration: BoxDecoration(
-                color: AppTheme.primary.withValues(alpha: 0.15),
-                shape: BoxShape.circle,
-              ),
-              child: const Icon(
-                Icons.location_on_rounded,
-                size: 30,
-                color: AppTheme.primary,
-              ),
-            ),
+          child: Image.asset(
+            'assets/images/findmoser_logo.png',
+            fit: BoxFit.contain,
           ),
         ),
         const SizedBox(height: 16),

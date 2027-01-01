@@ -12,6 +12,14 @@ class AppConstants {
   static const String blePrefix = 'FindMoSer_';
   static const String bleServiceUUID = '0000FADE-0000-1000-8000-00805F9B34FB';
 
+  /// Rotating beacon code, carried as BLE manufacturer data. Must match the
+  /// ESP32 firmware (CODE_COMPANY_ID / CODE_VERSION).
+  static const int beaconCodeCompanyId = 0xFFFF;
+  static const int beaconCodeVersion = 1;
+
+  /// Keep in sync with REGION in functions/index.js.
+  static const String functionsRegion = 'asia-southeast1';
+
   // ─── Firestore Collections ───
   static const String usersCollection = 'users';
   static const String roomsCollection = 'rooms';

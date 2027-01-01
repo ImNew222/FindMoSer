@@ -70,3 +70,9 @@ android/.kotlin/
 
 # Accidental browser save
 <!DOCTYPE html>.txt
+
+# Per-room ESP32 beacon secrets (key + Wi-Fi) - never commit
+esp32/**/beacon_config.h
+
+# Cloud Functions
+functions/node_modules/

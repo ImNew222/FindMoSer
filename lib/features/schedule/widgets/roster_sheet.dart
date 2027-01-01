@@ -319,12 +319,12 @@ class _RosterSheetState extends ConsumerState<RosterSheet> {
                               children: [
                                 _summaryChip(
                                   '$linked linked',
-                                  const Color(0xFF4CAF50),
+                                  AppTheme.success,
                                 ),
                                 const SizedBox(width: 14),
                                 _summaryChip(
                                   '$pending pending',
-                                  const Color(0xFFFFA726),
+                                  AppTheme.warning,
                                 ),
                                 const Spacer(),
                                 Text(
@@ -404,9 +404,7 @@ class _RosterSheetState extends ConsumerState<RosterSheet> {
         width: 10,
         height: 10,
         decoration: BoxDecoration(
-          color: isLinked
-              ? const Color(0xFF4CAF50)
-              : const Color(0xFFFFA726),
+          color: isLinked ? AppTheme.success : AppTheme.warning,
           shape: BoxShape.circle,
         ),
       ),

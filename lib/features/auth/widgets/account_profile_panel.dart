@@ -6,6 +6,7 @@ import '../../../core/app_constants.dart';
 import '../../../core/app_routes.dart';
 import '../../../core/app_theme.dart';
 import '../../../shared/providers/auth_provider.dart';
+import '../../../shared/services/sound_service.dart';
 import '../../../shared/widgets/glass_card.dart';
 
 /// Shared attendance account settings for both roles.
@@ -221,6 +222,31 @@ class _AccountProfilePanelState extends ConsumerState<AccountProfilePanel> {
               const SizedBox(height: 16),
               GlassCard(child: section),
             ],
+            const SizedBox(height: 16),
+            GlassCard(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              child: Material(
+                type: MaterialType.transparency,
+                child: ValueListenableBuilder<bool>(
+                  valueListenable: SoundService.instance.enabled,
+                  builder: (context, soundOn, _) => SwitchListTile(
+                    value: soundOn,
+                    onChanged: (value) =>
+                        SoundService.instance.setEnabled(value),
+                    secondary: Icon(
+                      soundOn
+                          ? Icons.volume_up_outlined
+                          : Icons.volume_off_outlined,
+                      color: AppTheme.primary,
+                    ),
+                    title: const Text('Sound effects'),
+                    subtitle: const Text(
+                      'Play subtle audio feedback on taps and attendance scans.',
+                    ),
+                  ),
+                ),
+              ),
+            ),
             const SizedBox(height: 16),
             GlassCard(
               child: Column(

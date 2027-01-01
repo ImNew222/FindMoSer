@@ -4,10 +4,10 @@ How FindMoSer binds one student account to one Android phone, and how a lost or 
 
 ## Registration binding
 
-- On registration the app computes a 16-hex [device identifier](https://pub.dev/packages/flutter_udid-style) (install-stable, survives app updates).
+- On registration the app computes a 16-hex install-stable device identifier (`device_id_service.dart`, survives app updates).
 - Registering creates the auth user, the `users/{uid}` profile with that `deviceId`, and `device_bindings/{deviceId}` (`uid` = student) **in a single atomic transaction**. Firestore rules require all three: a profile with an unknown/foreign binding is refused.
-- `device_bindings` create-only: no client may update or delete a binding. Scans re-verify that `users/{uid}.deviceId == deviceId` and `device_bindings/{deviceId}.uid == uid`. Editing `role`, `facultyApproved`, or the device outside a sanctioned change is impossible for students.
-- Faculty accounts are never device-bound; they sign in from any device and are approved by an admin.
+- `device_bindings` is create-only for clients: no client may update or delete a binding. Attendance check-ins go through the `submitAttendance` Cloud Function (`asia-southeast1`), which re-verifies `users/{uid}.deviceId == deviceId`, `device_bindings/{deviceId}.uid == uid`, and `deactivated != true` (Firestore rules deny direct client receipt creation). Editing `role`, `facultyApproved`, or the device outside a sanctioned change is impossible for students.
+- Faculty accounts are never device-bound; they sign in from any device and are approved by an admin. As a known pilot boundary, one phone can hold a bound student account and still sign into a faculty account.
 
 ## Lost or replaced phone (device change flow)
 
@@ -22,5 +22,6 @@ How FindMoSer binds one student account to one Android phone, and how a lost or 
 ## Notes
 
 - Standalone admin edits to `users/{uid}.deviceId` are only allowed when a matching `approved` request exists — no ad-hoc rebinding.
-- The old `device_bindings/{previousDeviceId}` document lingers (bindings are immutable). It is harmless: no profile references it. `node reset-data.js --devices` clears bindings when doing a clean re-registration session.
+- Admins can also soft-deactivate a student (`users/{uid}.deactivated`), which pauses attendance check-ins and new device-change requests while preserving history, or run an atomic `forceUnbind` (clears `users/{uid}.deviceId` and deletes `device_bindings/{deviceId}` together).
+- The old `device_bindings/{previousDeviceId}` document lingers (bindings are immutable). It is harmless: no profile references it. `node reset-data.js --devices` clears bindings when doing a clean re-registration session (`reset-data.js` intentionally leaves `beacon_keys` intact so classroom resets do not wipe flashed beacons).
 - Changing the APK signing key invalidates device identities for all installs; never switch keys mid-pilot without a formal migration.

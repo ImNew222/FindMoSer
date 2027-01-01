@@ -1,11 +1,13 @@
 import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:cloud_functions/cloud_functions.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
 import '../../../core/app_constants.dart';
 import '../models/attendance_mark_model.dart';
 import '../models/attendance_model.dart';
 import '../models/attendance_session_model.dart';
+import '../models/beacon_code.dart';
 import 'attendance_outbox.dart';
 import '../../../core/campus_time.dart';
 
@@ -24,10 +26,32 @@ class _ValidatedSession {
     : checkedAt = DateTime.now();
 }
 
+/// Delivers one receipt to the server. Resolves only after the server has
+/// stored it; throws [FirebaseException] (or a subclass) otherwise.
+typedef AttendanceSubmitter = Future<void> Function(AttendanceRecord record);
+
+/// Production submitter: the `submitAttendance` Cloud Function verifies the
+/// rotating beacon code and writes the receipt. Clients cannot create
+/// attendance documents directly (Firestore rules deny it).
+Future<void> submitViaCloudFunction(AttendanceRecord record) async {
+  final callable = FirebaseFunctions.instanceFor(
+    region: AppConstants.functionsRegion,
+  ).httpsCallable('submitAttendance');
+  await callable.call<Map<String, dynamic>>({
+    'sessionId': record.sessionId,
+    'deviceId': record.deviceId,
+    'rssi': record.rssi,
+    'dwellSeconds': record.dwellSeconds,
+    'localTimestampMs': record.localTimestamp.millisecondsSinceEpoch,
+    'observations': record.beaconCodes.map((c) => c.toMap()).toList(),
+  });
+}
+
 /// Server-authorized sessions; durable local receipts never imply acceptance.
 class AttendanceService {
   final FirebaseFirestore _db;
   final AttendanceOutbox _outbox;
+  final AttendanceSubmitter _submitter;
   final String? Function() _currentUid;
   final _validated = <String, _ValidatedSession>{};
   final _writes = <String, Future<String>>{};
@@ -37,8 +61,10 @@ class AttendanceService {
     FirebaseFirestore? db,
     AttendanceOutbox? outbox,
     String? Function()? currentUid,
+    AttendanceSubmitter? submitter,
   }) : _db = db ?? FirebaseFirestore.instance,
        _outbox = outbox ?? AttendanceOutbox(),
+       _submitter = submitter ?? submitViaCloudFunction,
        _currentUid =
            currentUid ?? (() => FirebaseAuth.instance.currentUser?.uid);
 
@@ -55,6 +81,8 @@ class AttendanceService {
             'unavailable',
             'deadline-exceeded',
             'network-request-failed',
+            // Cloud Functions reports a dropped connection as `internal`.
+            'internal',
           }.contains(error.code));
 
   /// Server-first read with a local cache fallback so scanning keeps working
@@ -165,8 +193,15 @@ class AttendanceService {
     required int rssi,
     required int dwellSeconds,
     required String deviceId,
+    List<BeaconCode> beaconCodes = const [],
   }) async {
     final id = recordId(sessionId, studentId);
+    if (beaconCodes.isEmpty) {
+      throw StateError(
+        'No verified code was received from the classroom beacon. Check that '
+        'its screen shows CODE (not NOCLK), then scan again.',
+      );
+    }
     if (_currentUid() != studentId) {
       throw StateError('Your sign-in changed. Start a new scan.');
     }
@@ -215,6 +250,7 @@ class AttendanceService {
       deviceId: deviceId,
       localTimestamp: DateTime.now(),
       date: session.date,
+      beaconCodes: beaconCodes,
     );
     await _outbox.put(record);
     return _submit(record);
@@ -234,14 +270,10 @@ class AttendanceService {
         throw StateError('Sign in to the account that submitted this record.');
       }
       try {
-        // Resolves only after server acknowledgement. Rules allow create only.
-        // Offline or stalled uploads time out into a durable pending receipt
-        // instead of spinning forever; recovery reconciles them later.
-        await _db
-            .collection('attendance')
-            .doc(record.id)
-            .set(record.toFirestore())
-            .timeout(const Duration(seconds: 15));
+        // Resolves only after server acknowledgement. Offline or stalled
+        // uploads time out into a durable pending receipt instead of spinning
+        // forever; recovery reconciles them later.
+        await _submitter(record).timeout(const Duration(seconds: 15));
       } catch (error) {
         // Firestore may have accepted a persisted write before an outbox retry.
         // Read confirmation without rewriting the original scan evidence.
@@ -269,7 +301,7 @@ class AttendanceService {
                 : record.copyWith(
                     syncStatus: SyncStatus.failed,
                     failureReason:
-                        'Not confirmed: ${error.toString().replaceFirst('Bad state: ', '')}',
+                        'Not confirmed: ${error is FirebaseException ? (error.message ?? error.code) : error.toString().replaceFirst('Bad state: ', '')}',
                   ),
           );
         } catch (localError) {
@@ -332,11 +364,7 @@ class AttendanceService {
         await _submit(item);
       }
     } on FirebaseException catch (e) {
-      if (![
-        'unavailable',
-        'deadline-exceeded',
-        'network-request-failed',
-      ].contains(e.code)) {
+      if (!_transient(e)) {
         await _outbox.put(
           item.copyWith(
             syncStatus: SyncStatus.failed,
@@ -347,6 +375,45 @@ class AttendanceService {
     } catch (_) {
       /* Pending remains visible if local recovery cannot finish. */
     }
+  }
+
+  /// Retries locally queued pending receipts for [uid] and reports how many
+  /// synced, remain pending (still offline), or were rejected by the server.
+  Future<({int synced, int pending, int failed})> syncPendingReceipts(
+    String uid,
+  ) async {
+    if (_currentUid() != uid) {
+      return (synced: 0, pending: 0, failed: 0);
+    }
+    final items = await _outbox.read(uid);
+    final toSync = items
+        .where(
+          (item) =>
+              item.syncStatus == SyncStatus.pending &&
+              !_writes.containsKey(item.id),
+        )
+        .toList();
+    final attemptedIds = toSync.map((item) => item.id).toSet();
+    for (final item in toSync) {
+      if (_currentUid() != uid) break;
+      await _recoverOne(item);
+    }
+    final remaining = await _outbox.read(uid);
+    final remainingPending = remaining
+        .where(
+          (r) =>
+              attemptedIds.contains(r.id) && r.syncStatus == SyncStatus.pending,
+        )
+        .length;
+    final newlyFailed = remaining
+        .where(
+          (r) =>
+              attemptedIds.contains(r.id) && r.syncStatus == SyncStatus.failed,
+        )
+        .length;
+    final synced = (attemptedIds.length - remainingPending - newlyFailed)
+        .clamp(0, attemptedIds.length);
+    return (synced: synced, pending: remainingPending, failed: newlyFailed);
   }
 
   Stream<AttendanceRecord?> streamRecord(String id) => _db
@@ -547,11 +614,13 @@ class AttendanceService {
         'Student Name',
         'Subject',
         'Room',
+        'Server time (Cebu)',
         'Server time (UTC)',
         'Phone time (UTC)',
         'Signal (dBm)',
         'Dwell (s)',
         'Attendance status',
+        'Notes',
         'Source',
       ],
       for (final record in byId.values.toList()
@@ -566,11 +635,13 @@ class AttendanceService {
           record.studentName,
           record.subject,
           record.roomId,
+          CampusTime.clock12(record.serverTimestamp!),
           record.serverTimestamp!.toUtc().toIso8601String(),
           record.localTimestamp.toUtc().toIso8601String(),
           record.rssi,
           record.dwellSeconds,
           record.attendanceStatus,
+          '',
           'scan receipt',
         ],
       for (final mark in marks.toList()
@@ -589,11 +660,13 @@ class AttendanceService {
             mark.studentName ?? mark.studentId,
             session.subject,
             session.roomId,
+            CampusTime.clock12(mark.markedAt),
             mark.markedAt.toUtc().toIso8601String(),
             '',
             '',
             '',
             mark.status,
+            mark.reason,
             'faculty mark',
           ],
       for (final session in sessions)
@@ -613,12 +686,17 @@ class AttendanceService {
               '',
               '',
               '',
+              '',
               'absent (no receipt)',
+              '',
               'no evidence',
             ],
     ];
     return '${rows.map((row) => row.map(csvCell).join(',')).join('\r\n')}\r\n';
   }
+
+  /// Prepends a UTF-8 BOM so Microsoft Excel preserves special characters.
+  static String buildExcelCsv(String csv) => '\uFEFF$csv';
 
   static String csvCell(Object value) {
     var text = value.toString();

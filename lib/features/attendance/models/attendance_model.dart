@@ -1,4 +1,5 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'beacon_code.dart';
 
 enum SyncStatus { pending, synced, failed }
 
@@ -13,6 +14,10 @@ class AttendanceRecord {
   final String attendanceStatus;
   final bool cached;
   final String? failureReason;
+
+  /// Rotating beacon codes seen during the dwell. Kept only on this phone
+  /// (outbox) so an offline receipt can be verified when it syncs.
+  final List<BeaconCode> beaconCodes;
 
   const AttendanceRecord({
     required this.id,
@@ -35,6 +40,7 @@ class AttendanceRecord {
     this.attendanceStatus = 'present',
     this.cached = false,
     this.failureReason,
+    this.beaconCodes = const [],
   });
 
   bool get isSynced =>
@@ -86,6 +92,9 @@ class AttendanceRecord {
         attendanceStatus: data['attendanceStatus'] as String? ?? 'present',
         cached: data['cached'] == true,
         failureReason: data['failureReason'] as String?,
+        beaconCodes: (data['beaconCodes'] as List? ?? const [])
+            .map((c) => BeaconCode.fromMap(Map<String, dynamic>.from(c as Map)))
+            .toList(),
       );
 
   Map<String, dynamic> toLocalMap() => {
@@ -109,6 +118,7 @@ class AttendanceRecord {
     'attendanceStatus': attendanceStatus,
     'cached': cached,
     'failureReason': failureReason,
+    'beaconCodes': beaconCodes.map((c) => c.toMap()).toList(),
   };
 
   Map<String, dynamic> toFirestore() => {
@@ -155,5 +165,6 @@ class AttendanceRecord {
     attendanceStatus: attendanceStatus,
     cached: cached,
     failureReason: failureReason,
+    beaconCodes: beaconCodes,
   );
 }

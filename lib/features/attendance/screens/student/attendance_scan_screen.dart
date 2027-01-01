@@ -1,7 +1,9 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../core/app_theme.dart';
+import '../../../../shared/services/sound_service.dart';
 import '../../providers/attendance_provider.dart';
 import '../../widgets/attendance_scan_widgets.dart';
 
@@ -64,14 +66,21 @@ class _AttendanceScanScreenState extends ConsumerState<AttendanceScanScreen>
           _successController.forward(from: 0);
         }
         HapticFeedback.heavyImpact();
+        unawaited(SoundService.instance.playSuccess());
       } else if (next.isFailed) {
         _pulseController.stop();
         HapticFeedback.vibrate();
-      } else if (next.phase == AttendanceScanPhase.diagnostic ||
-          next.isSubmitting) {
+        unawaited(SoundService.instance.playError());
+      } else if (next.phase == AttendanceScanPhase.diagnostic) {
         _pulseController.stop();
-      } else if (next.isScanning && !MediaQuery.disableAnimationsOf(context)) {
-        _pulseController.repeat(reverse: true);
+        unawaited(SoundService.instance.playSuccess());
+      } else if (next.isSubmitting) {
+        _pulseController.stop();
+      } else if (next.isScanning) {
+        if (!MediaQuery.disableAnimationsOf(context)) {
+          _pulseController.repeat(reverse: true);
+        }
+        unawaited(SoundService.instance.playScanStart());
       }
     });
     WidgetsBinding.instance.addPostFrameCallback((_) {

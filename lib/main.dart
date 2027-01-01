@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:firebase_core/firebase_core.dart';
@@ -6,9 +7,11 @@ import 'core/firebase_options.dart';
 import 'core/app_theme.dart';
 import 'core/app_routes.dart';
 import 'core/app_constants.dart';
+import 'shared/services/sound_service.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  unawaited(SoundService.instance.init());
 
   // Initialize Firebase with platform-specific options
   await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);

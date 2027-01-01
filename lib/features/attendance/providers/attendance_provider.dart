@@ -1,10 +1,12 @@
 import 'dart:async';
+import 'package:firebase_core/firebase_core.dart' show FirebaseException;
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import 'package:permission_handler/permission_handler.dart';
 import '../../../core/app_constants.dart';
 import '../models/attendance_model.dart';
+import '../models/beacon_code.dart';
 import '../services/attendance_service.dart';
 import '../services/attendance_dwell_tracker.dart';
 import '../../auth/services/device_id_service.dart';
@@ -143,6 +145,7 @@ class AttendanceScanNotifier extends StateNotifier<AttendanceScanState> {
   static Future<void> _cleanup = Future.value();
   Future<void>? _startOperation;
   AttendanceDwellTracker? _tracker;
+  final _codes = BeaconCodeCollector();
   DateTime? _scanningSince;
   DateTime? _lastBeaconAt;
   String? _lastHint;
@@ -305,7 +308,18 @@ class AttendanceScanNotifier extends StateNotifier<AttendanceScanState> {
     _lastBeaconAt = null;
     _lastHint = null;
     _wrongRoomSince = null;
+    _codes.reset();
     final seen = <String, DateTime>{};
+    // The beacon puts its name in the scan response and its code in the main
+    // advertisement. Android normally merges both, but remember each device's
+    // name so a report that arrives without it still counts.
+    final names = <String, String>{};
+    String nameOf(ScanResult r) {
+      final key = r.device.remoteId.str;
+      final adv = r.advertisementData.advName;
+      if (adv.isNotEmpty) return names[key] = adv;
+      return names[key] ?? r.device.platformName;
+    }
     _bleActive = true;
     _adapterSubscription = FlutterBluePlus.adapterState.listen((adapter) {
       if (_current(generation) &&
@@ -320,7 +334,7 @@ class AttendanceScanNotifier extends StateNotifier<AttendanceScanState> {
         final now = DateTime.now();
         final fresh = results.where((result) {
           final key = result.device.remoteId.str;
-          final name = result.advertisementData.advName;
+          final name = nameOf(result);
           final previous = seen[key];
           if (!name.startsWith(AppConstants.blePrefix) ||
               result.timeStamp.isBefore(startedAt) ||
@@ -338,7 +352,7 @@ class AttendanceScanNotifier extends StateNotifier<AttendanceScanState> {
           _lastHint = null;
         }
         final candidates = fresh.where((result) {
-          final room = result.advertisementData.advName.substring(
+          final room = nameOf(result).substring(
             AppConstants.blePrefix.length,
           );
           return room.isNotEmpty && roomMatches(tracker.expectedRoom, room);
@@ -353,7 +367,7 @@ class AttendanceScanNotifier extends StateNotifier<AttendanceScanState> {
             final elapsed = DateTime.now().difference(_wrongRoomSince!);
             if (elapsed >= const Duration(seconds: 2)) {
               final detected = fresh
-                  .map((r) => r.advertisementData.advName
+                  .map((r) => nameOf(r)
                       .substring(AppConstants.blePrefix.length))
                   .where((r) => r.isNotEmpty)
                   .toSet();
@@ -376,7 +390,7 @@ class AttendanceScanNotifier extends StateNotifier<AttendanceScanState> {
           (r) => r.device.remoteId.str == tracker.beaconKey,
         );
         final reading = matching.isEmpty ? candidates.first : matching.first;
-        final readingRoom = reading.advertisementData.advName.substring(
+        final readingRoom = nameOf(reading).substring(
           AppConstants.blePrefix.length,
         );
         tracker.observe(
@@ -387,12 +401,19 @@ class AttendanceScanNotifier extends StateNotifier<AttendanceScanState> {
           now: now,
         );
         if (!tracker.hasEvidence) {
+          _codes.reset();
           _showSearching('Signal weakened. The 15-second check has restarted.');
           return;
         }
+        if (reading.device.remoteId.str == tracker.beaconKey) {
+          _codes.observe(
+            tracker.beaconKey!,
+            BeaconCode.tryParse(reading.advertisementData.manufacturerData),
+          );
+        }
         state = state.copyWith(
           phase: AttendanceScanPhase.dwelling,
-          beaconName: reading.advertisementData.advName,
+          beaconName: nameOf(reading),
           roomId: tracker.roomId,
           rssi: tracker.rssi,
           dwellProgress: tracker.verifiedDuration.inSeconds.clamp(
@@ -415,6 +436,7 @@ class AttendanceScanNotifier extends StateNotifier<AttendanceScanState> {
           'This attendance session has closed. Ask your faculty member for help.',
         );
       } else if (_tracker!.expire(DateTime.now())) {
+        _codes.reset();
         _showSearching(
           'Beacon readings stopped. Progress reset; stay in the selected classroom.',
         );
@@ -478,6 +500,16 @@ class AttendanceScanNotifier extends StateNotifier<AttendanceScanState> {
       state = state.copyWith(phase: AttendanceScanPhase.diagnostic);
       return;
     }
+    final codes = _codes.codes;
+    if (codes.isEmpty) {
+      // Old firmware, or a beacon that has not set its clock from Wi-Fi yet.
+      _fail(
+        'The classroom beacon is not sending a verification code. Its screen '
+        'should show CODE, not NOCLK or SYNC. Ask your faculty member to check '
+        'the beacon\'s Wi-Fi, then scan again.',
+      );
+      return;
+    }
     state = state.copyWith(
       phase: AttendanceScanPhase.recording,
       submittedAt: DateTime.now(),
@@ -510,6 +542,7 @@ class AttendanceScanNotifier extends StateNotifier<AttendanceScanState> {
         rssi: evidence.rssi!,
         dwellSeconds: evidence.dwellProgress,
         deviceId: _deviceId!,
+        beaconCodes: codes,
       );
       if (!_current(generation)) return;
       _pendingTimer?.cancel();
@@ -529,8 +562,9 @@ class AttendanceScanNotifier extends StateNotifier<AttendanceScanState> {
     }
   }
 
-  String _message(Object error) =>
-      error.toString().replaceFirst('Bad state: ', '');
+  String _message(Object error) => error is FirebaseException
+      ? (error.message ?? error.code)
+      : error.toString().replaceFirst('Bad state: ', '');
 
   void _fail(String message) {
     if (_disposed) return;
